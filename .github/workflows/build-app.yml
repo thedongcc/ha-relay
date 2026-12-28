@@ -41,7 +41,8 @@ jobs:
         working-directory: app
         run: |
           set -euo pipefail
-          raw=$(awk '/^version:[[:space:]]*/ {print $2; exit}' pubspec.yaml)
+          # API-published files may keep CRLF; strip CR so the anchored regex matches.
+          raw=$(awk '/^version:[[:space:]]*/ {print $2; exit}' pubspec.yaml | tr -d '\r')
           if [[ ! "$raw" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
             echo "pubspec version must look like X.Y.Z+N, got: $raw" >&2
             exit 1
