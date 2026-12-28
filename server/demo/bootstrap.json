@@ -1,0 +1,39 @@
+{
+  "users": [
+    {
+      "id": "demo_user",
+      "name": "演示用户",
+      "token": "demo-user-token-2026"
+    },
+    {
+      "id": "other_user",
+      "name": "其他用户（无设备权限）",
+      "token": "other-user-token-2026"
+    }
+  ],
+  "devices": [
+    {
+      "id": "ha_demo_001",
+      "name": "演示住宅 A",
+      "token": "demo-device-token-001",
+      "entities": [
+        "light.demo_kitchen",
+        "switch.demo_plug",
+        "sensor.demo_temperature"
+      ]
+    },
+    {
+      "id": "ha_demo_002",
+      "name": "演示住宅 B",
+      "token": "demo-device-token-002",
+      "entities": [
+        "light.demo_study",
+        "switch.demo_study_fan"
+      ]
+    }
+  ],
+  "permissions": {
+    "demo_user": ["ha_demo_001", "ha_demo_002"],
+    "other_user": []
+  }
+}

@@ -1,0 +1,272 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ha_relay_app/models.dart';
+import 'package:ha_relay_app/relay_api.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  group('RelayApiClient', () {
+    test('normalizes base URL and rejects malformed input', () {
+      expect(
+        RelayApiClient.normalizeBaseUrl(' https://relay.example.com/// '),
+        'https://relay.example.com',
+      );
+      expect(
+        () => RelayApiClient.normalizeBaseUrl(''),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => RelayApiClient.normalizeBaseUrl('relay.example.com:8080'),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => RelayApiClient.normalizeBaseUrl('ftp://relay.example.com'),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => RelayApiClient.normalizeBaseUrl(
+          'https://relay.example.com?debug=1',
+        ),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('listDevices sends the bearer token and parses the listing', () async {
+      late http.Request seen;
+      final client = RelayApiClient(
+        baseUrl: 'https://relay.example.com/',
+        token: ' demo-token ',
+        client: MockClient((request) async {
+          seen = request;
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'user': {'user_id': 'u_demo', 'display_name': '演示用户'},
+              'devices': [
+                {
+                  'device_id': 'ha_001',
+                  'name': '我的家',
+                  'online': true,
+                  'last_seen_at': '2026-01-01T00:00:00Z',
+                  'allowed_entities': ['light.kitchen', 'sensor.temperature'],
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      final listing = await client.listDevices();
+
+      expect(seen.method, 'GET');
+      expect(seen.url.toString(), 'https://relay.example.com/api/v1/devices');
+      expect(seen.headers['authorization'], 'Bearer demo-token');
+      expect(seen.headers['accept'], 'application/json');
+      expect(listing.user.userId, 'u_demo');
+      expect(listing.user.displayName, '演示用户');
+      expect(listing.devices, hasLength(1));
+      expect(listing.devices.single.deviceId, 'ha_001');
+      expect(listing.devices.single.online, isTrue);
+      expect(listing.devices.single.allowedEntities, [
+        'light.kitchen',
+        'sensor.temperature',
+      ]);
+    });
+
+    test(
+      'execute posts an idempotent command and parses EntityState',
+      () async {
+        late http.Request seen;
+        final client = RelayApiClient(
+          baseUrl: 'https://relay.example.com',
+          token: 'demo-token',
+          client: MockClient((request) async {
+            seen = request;
+            return http.Response(
+              jsonEncode({
+                'ok': true,
+                'request_id': 'req-1',
+                'data': {
+                  'entity_id': 'light.kitchen',
+                  'state': 'on',
+                  'attributes': {'friendly_name': '厨房灯', 'brightness': 255},
+                  'last_changed': '2026-01-01T00:00:00Z',
+                  'last_updated': null,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }),
+        );
+
+        final state = await client.execute(
+          deviceId: 'ha_001',
+          action: 'light.turn_on',
+          entityId: 'light.kitchen',
+          requestId: 'req-1',
+        );
+
+        expect(seen.method, 'POST');
+        expect(
+          seen.url.toString(),
+          'https://relay.example.com/api/v1/devices/ha_001/commands',
+        );
+        expect(seen.headers['authorization'], 'Bearer demo-token');
+        expect(seen.headers['content-type'], contains('application/json'));
+        expect(jsonDecode(seen.body), {
+          'request_id': 'req-1',
+          'action': 'light.turn_on',
+          'entity_id': 'light.kitchen',
+        });
+        expect(state.entityId, 'light.kitchen');
+        expect(state.isOn, isTrue);
+        expect(state.friendlyName, '厨房灯');
+        expect(state.attributes['brightness'], 255);
+        expect(state.lastChanged, '2026-01-01T00:00:00Z');
+        expect(state.lastUpdated, isNull);
+      },
+    );
+
+    test('maps a structured problem response to RelayApiException', () async {
+      final client = RelayApiClient(
+        baseUrl: 'https://relay.example.com',
+        token: 'demo-token',
+        client: MockClient((request) async {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'ok': false,
+                'error': {
+                  'code': 'device_timeout',
+                  'message': 'HAOS 未在时限内返回结果',
+                  'request_id': 'server-req',
+                  'device_code': 'ha_timeout',
+                },
+              }),
+            ),
+            504,
+            headers: {
+              'content-type': 'application/problem+json; charset=utf-8',
+              'retry-after': '2',
+            },
+          );
+        }),
+      );
+
+      RelayApiException? captured;
+      try {
+        await client.execute(
+          deviceId: 'ha_001',
+          action: 'light.turn_on',
+          entityId: 'light.kitchen',
+          requestId: 'fixed-request-id',
+        );
+      } on RelayApiException catch (error) {
+        captured = error;
+      }
+
+      expect(captured, isNotNull);
+      expect(captured!.code, 'device_timeout');
+      expect(captured.message, 'HAOS 未在时限内返回结果');
+      expect(captured.statusCode, 504);
+      expect(captured.requestId, 'server-req');
+      expect(captured.deviceCode, 'ha_timeout');
+      expect(captured.retryAfter, const Duration(seconds: 2));
+      expect(captured.isRetryable, isTrue);
+    });
+
+    test(
+      'falls back to the outgoing request id when error body is absent',
+      () async {
+        final client = RelayApiClient(
+          baseUrl: 'https://relay.example.com',
+          token: 'demo-token',
+          client: MockClient((request) async => http.Response('not json', 502)),
+        );
+
+        await expectLater(
+          client.execute(
+            deviceId: 'ha_001',
+            action: 'light.turn_on',
+            entityId: 'light.kitchen',
+            requestId: 'fixed-request-id',
+          ),
+          throwsA(
+            isA<RelayApiException>()
+                .having((error) => error.code, 'code', 'http_502')
+                .having(
+                  (error) => error.requestId,
+                  'requestId',
+                  'fixed-request-id',
+                )
+                .having((error) => error.isRetryable, 'isRetryable', isTrue),
+          ),
+        );
+      },
+    );
+
+    test('does not mark a 401 invalid_token as retryable', () async {
+      final client = RelayApiClient(
+        baseUrl: 'https://relay.example.com',
+        token: 'bad-token',
+        client: MockClient((request) async {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'ok': false,
+                'error': {'code': 'invalid_token', 'message': '用户令牌无效'},
+              }),
+            ),
+            401,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      await expectLater(
+        client.listDevices(),
+        throwsA(
+          isA<RelayApiException>()
+              .having((error) => error.code, 'code', 'invalid_token')
+              .having((error) => error.statusCode, 'statusCode', 401)
+              .having((error) => error.isRetryable, 'isRetryable', isFalse)
+              .having((error) => error.message, 'message', '用户令牌无效'),
+        ),
+      );
+    });
+
+    test('maps a transport timeout to client_timeout', () async {
+      final client = RelayApiClient(
+        baseUrl: 'https://relay.example.com',
+        token: 'demo-token',
+        timeout: const Duration(milliseconds: 20),
+        client: MockClient((request) async {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          return http.Response('{}', 200);
+        }),
+      );
+
+      await expectLater(
+        client.listDevices(),
+        throwsA(
+          isA<RelayApiException>()
+              .having((error) => error.code, 'code', 'client_timeout')
+              .having((error) => error.isRetryable, 'isRetryable', isTrue),
+        ),
+      );
+    });
+
+    test('generateRequestId returns fresh 32-character lowercase hex ids', () {
+      final ids = List.generate(100, (_) => generateRequestId());
+      for (final id in ids) {
+        expect(id, matches(RegExp(r'^[0-9a-f]{32}$')));
+      }
+      expect(ids.toSet(), hasLength(100));
+    });
+  });
+}

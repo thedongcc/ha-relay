@@ -1,0 +1,1128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>HA Relay · 设备监控台</title>
+  <style>
+    :root {
+      --ink: #0f172a;
+      --ink-soft: #334155;
+      --muted: #64748b;
+      --faint: #94a3b8;
+      --line: #e2e8f0;
+      --line-soft: #edf2f7;
+      --surface: #ffffff;
+      --page: #f3f6fb;
+      --blue: #2563eb;
+      --blue-deep: #1d4ed8;
+      --blue-soft: #eff6ff;
+      --green: #059669;
+      --green-deep: #047857;
+      --green-soft: #ecfdf5;
+      --amber: #b45309;
+      --amber-soft: #fff7ed;
+      --red: #b91c1c;
+      --red-soft: #fef2f2;
+      --radius-lg: 24px;
+      --radius-md: 18px;
+      --shadow-card: 0 10px 34px rgba(15, 23, 42, 0.055);
+      --font: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+      --mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { min-height: 100%; background: var(--page); }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+      background:
+        radial-gradient(820px 420px at 8% -8%, rgba(37, 99, 235, 0.11), transparent 65%),
+        radial-gradient(700px 360px at 98% 8%, rgba(5, 150, 105, 0.08), transparent 62%),
+        var(--page);
+    }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 3px solid rgba(37, 99, 235, 0.36); outline-offset: 2px; }
+
+    .shell {
+      width: min(1180px, calc(100% - 40px));
+      margin: 0 auto;
+      padding: 28px 0 30px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      margin-bottom: 26px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .brand-mark {
+      width: 50px;
+      height: 50px;
+      flex: 0 0 50px;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      border-radius: 16px;
+      background: linear-gradient(140deg, #3b82f6 0%, #2563eb 55%, #1e40af 100%);
+      box-shadow: 0 10px 24px rgba(37, 99, 235, 0.28);
+    }
+    .brand-mark svg { width: 28px; height: 28px; }
+    .eyebrow {
+      margin: 0 0 3px;
+      color: var(--blue);
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.18em;
+    }
+    h1 { margin: 0; font-size: 26px; line-height: 1.2; font-weight: 800; letter-spacing: -0.02em; }
+    .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+    .sync-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 36px;
+      padding: 0 13px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.78);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .sync-dot {
+      width: 7px;
+      height: 7px;
+      flex: 0 0 7px;
+      border-radius: 50%;
+      background: var(--faint);
+    }
+    .sync-chip.is-online { color: var(--green-deep); border-color: #bbf7d0; background: var(--green-soft); }
+    .sync-chip.is-online .sync-dot { background: #10b981; box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.14); }
+    .sync-chip.is-offline { color: var(--amber); border-color: #fed7aa; background: var(--amber-soft); }
+    .sync-chip.is-offline .sync-dot { background: #f59e0b; }
+    .sync-chip.is-loading .sync-dot { background: var(--blue); animation: pulse 1.15s ease-in-out infinite; }
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 40px;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.9);
+      color: var(--ink-soft);
+      font-size: 13px;
+      font-weight: 700;
+      transition: border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    }
+    .button:hover:not(:disabled) { border-color: #bfdbfe; color: var(--blue-deep); box-shadow: 0 6px 16px rgba(37, 99, 235, 0.09); }
+    .button:active:not(:disabled) { transform: translateY(1px); }
+    .button svg { width: 16px; height: 16px; flex: 0 0 16px; }
+    .button.is-spinning svg { animation: spin 0.9s linear infinite; }
+    .button.primary {
+      width: 100%;
+      min-height: 52px;
+      border: 0;
+      border-radius: 14px;
+      color: #fff;
+      font-size: 15px;
+      background: linear-gradient(135deg, #3b82f6, #2563eb 58%, #1d4ed8);
+      box-shadow: 0 12px 24px rgba(37, 99, 235, 0.22);
+    }
+    .button.primary:hover:not(:disabled) { color: #fff; box-shadow: 0 14px 30px rgba(37, 99, 235, 0.3); }
+    .button.primary:hover:not(:disabled) svg { transform: translateX(2px); }
+    .button.primary svg { transition: transform 0.18s ease; }
+    .button.primary:disabled { opacity: 0.68; }
+
+    /* Login */
+    .auth-shell { display: grid; place-items: center; padding: 46px 0 60px; }
+    .auth-card {
+      width: min(470px, 100%);
+      padding: 38px 36px 30px;
+      border: 1px solid rgba(226, 232, 240, 0.9);
+      border-radius: 28px;
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 26px 70px rgba(15, 23, 42, 0.1);
+    }
+    .lock-badge {
+      width: 62px;
+      height: 62px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 22px;
+      color: #fff;
+      border-radius: 20px;
+      background: linear-gradient(140deg, #60a5fa, #2563eb 62%, #1e40af);
+      box-shadow: 0 12px 24px rgba(37, 99, 235, 0.25);
+    }
+    .lock-badge svg { width: 30px; height: 30px; }
+    .kicker { margin: 0 0 7px; color: var(--blue); font-size: 12px; font-weight: 800; letter-spacing: 0.12em; }
+    .auth-card h2 { margin: 0 0 10px; font-size: 27px; line-height: 1.25; font-weight: 800; letter-spacing: -0.02em; }
+    .lede { margin: 0 0 26px; color: var(--muted); font-size: 13.5px; line-height: 1.75; }
+    .lede code {
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: #eef4ff;
+      color: var(--blue-deep);
+      font: 600 0.9em var(--mono);
+    }
+    .field-label { display: block; margin-bottom: 8px; color: var(--ink-soft); font-size: 12.5px; font-weight: 700; }
+    .password-wrap { position: relative; }
+    .password-wrap input {
+      width: 100%;
+      height: 52px;
+      padding: 0 64px 0 15px;
+      border: 1.5px solid #d7e1ed;
+      border-radius: 14px;
+      color: var(--ink);
+      background: #fbfdff;
+      font-size: 15px;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .password-wrap input::placeholder { color: var(--faint); }
+    .password-wrap input:focus { outline: 0; border-color: var(--blue); box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.1); }
+    .text-button {
+      position: absolute;
+      top: 50%;
+      right: 7px;
+      transform: translateY(-50%);
+      padding: 8px 9px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--blue-deep);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .text-button:hover { background: var(--blue-soft); }
+    .form-error {
+      margin: 12px 0 0;
+      padding: 10px 12px;
+      border: 1px solid #fecaca;
+      border-radius: 11px;
+      color: var(--red);
+      background: var(--red-soft);
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .login-form .button.primary { margin-top: 18px; }
+    .privacy {
+      display: flex;
+      gap: 7px;
+      align-items: flex-start;
+      margin: 19px 0 0;
+      color: var(--faint);
+      font-size: 11.5px;
+      line-height: 1.65;
+    }
+    .privacy svg { width: 14px; height: 14px; flex: 0 0 14px; margin-top: 2px; }
+
+    /* Dashboard */
+    .error-banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      border: 1px solid #fecaca;
+      border-radius: 14px;
+      color: #991b1b;
+      background: #fff6f6;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+    .error-banner svg { width: 18px; height: 18px; flex: 0 0 18px; }
+    .error-banner span { flex: 1; min-width: 0; }
+    .error-banner button {
+      flex: 0 0 auto;
+      padding: 5px 10px;
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      color: #991b1b;
+      background: #fff;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 15px;
+      margin-bottom: 18px;
+    }
+    .stat-card {
+      position: relative;
+      overflow: hidden;
+      min-height: 154px;
+      padding: 19px 20px 18px;
+      border: 1px solid rgba(226, 232, 240, 0.9);
+      border-radius: 21px;
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: var(--shadow-card);
+    }
+    .stat-card::after {
+      content: "";
+      position: absolute;
+      right: -24px;
+      top: -26px;
+      width: 92px;
+      height: 92px;
+      border-radius: 50%;
+      opacity: 0.52;
+      pointer-events: none;
+    }
+    .stat-total::after { background: #dbeafe; }
+    .stat-online::after { background: #d1fae5; }
+    .stat-offline::after { background: #f1f5f9; }
+    .stat-sync::after { background: #e0e7ff; }
+    .stat-head { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .stat-label { color: var(--muted); font-size: 12.5px; font-weight: 700; }
+    .stat-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; }
+    .stat-icon svg { width: 18px; height: 18px; }
+    .stat-total .stat-icon { color: var(--blue-deep); background: var(--blue-soft); }
+    .stat-online .stat-icon { color: var(--green-deep); background: var(--green-soft); }
+    .stat-offline .stat-icon { color: var(--muted); background: #f1f5f9; }
+    .stat-sync .stat-icon { color: #4338ca; background: #eef2ff; }
+    .stat-value { position: relative; z-index: 1; margin-top: 10px; font-size: 38px; line-height: 1.05; font-weight: 800; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+    .stat-total .stat-value { color: var(--ink); }
+    .stat-online .stat-value { color: var(--green-deep); }
+    .stat-offline .stat-value { color: #475569; }
+    .stat-sync .stat-value { font-size: 27px; color: #3730a3; letter-spacing: -0.02em; padding-top: 10px; }
+    .stat-foot { position: relative; z-index: 1; margin-top: 10px; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+    .meter { position: absolute; right: 20px; bottom: 19px; left: 20px; z-index: 1; height: 4px; overflow: hidden; border-radius: 99px; background: #eaf0f6; }
+    .meter span { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #34d399, #059669); transition: width 0.45s ease; }
+
+    .panel {
+      padding: 24px;
+      border: 1px solid rgba(226, 232, 240, 0.9);
+      border-radius: var(--radius-lg);
+      background: rgba(255, 255, 255, 0.9);
+      box-shadow: var(--shadow-card);
+    }
+    .panel-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
+    .panel-head h2 { margin: 0 0 5px; font-size: 20px; font-weight: 800; letter-spacing: -0.01em; }
+    .panel-sub { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+    .controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+    .segmented { display: inline-flex; gap: 2px; padding: 3px; border-radius: 11px; background: #edf3f9; }
+    .segmented button {
+      min-height: 31px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .segmented button:hover { color: var(--ink-soft); }
+    .segmented button.is-active { background: #fff; color: var(--blue-deep); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1); }
+    .search-box { position: relative; }
+    .search-box svg { position: absolute; top: 50%; left: 11px; width: 16px; height: 16px; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
+    .search-box input {
+      width: 225px;
+      height: 37px;
+      padding: 0 12px 0 34px;
+      border: 1px solid #dbe4ef;
+      border-radius: 11px;
+      color: var(--ink);
+      background: #fff;
+      font-size: 12.5px;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .search-box input::placeholder { color: var(--faint); }
+    .search-box input:focus { outline: 0; border-color: #93c5fd; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1); }
+    .device-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 15px; }
+    .device-card {
+      padding: 18px;
+      border: 1px solid #e4ebf4;
+      border-radius: 19px;
+      background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+    .device-card:hover { border-color: #c8dcf8; box-shadow: 0 12px 28px rgba(37, 99, 235, 0.075); transform: translateY(-1px); }
+    .device-head { display: flex; align-items: flex-start; gap: 11px; }
+    .device-icon {
+      width: 42px;
+      height: 42px;
+      flex: 0 0 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 13px;
+      color: var(--blue-deep);
+      background: #eaf2ff;
+    }
+    .device-icon svg { width: 22px; height: 22px; }
+    .device-title { flex: 1; min-width: 0; padding-top: 1px; }
+    .device-name { margin: 0; overflow: hidden; color: var(--ink); font-size: 16px; line-height: 1.35; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
+    .device-id { margin: 4px 0 0; overflow: hidden; color: var(--faint); font: 11.5px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+      margin-top: 1px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .status-pill.is-online { color: var(--green-deep); background: var(--green-soft); }
+    .status-pill.is-offline { color: var(--muted); background: #f1f5f9; }
+    .status-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; }
+    .status-pill.is-online .status-dot { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14); }
+    .status-pill.is-offline .status-dot { background: #94a3b8; }
+    .device-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 15px 0 0; }
+    .device-meta > div { min-width: 0; padding: 10px 11px; border: 1px solid var(--line-soft); border-radius: 12px; background: #fbfdff; }
+    .device-meta dt { color: var(--faint); font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; }
+    .device-meta dd { margin: 5px 0 0; }
+    .meta-relative { display: block; overflow: hidden; color: var(--ink-soft); font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .meta-absolute { display: block; overflow: hidden; margin-top: 2px; color: var(--faint); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+    .entities { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+    .entities-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 8px; color: var(--faint); font-size: 11px; font-weight: 700; }
+    .entity-count { color: var(--muted); font-weight: 600; }
+    .entity-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .entity-chip {
+      max-width: 100%;
+      overflow: hidden;
+      padding: 4px 7px;
+      border: 1px solid #dbeafe;
+      border-radius: 7px;
+      color: #1e40af;
+      background: #f2f7ff;
+      font: 10.5px/1.4 var(--mono);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .entity-empty { color: var(--faint); font-size: 12px; }
+    .device-card.is-offline { background: #fbfcfe; }
+    .device-card.is-offline .device-icon { color: #94a3b8; background: #f1f5f9; }
+    .device-card.is-offline .device-name { color: #475569; }
+    .device-card.is-offline .entity-chip { border-color: #e2e8f0; color: #64748b; background: #f8fafc; }
+    .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 50px 18px; color: var(--muted); text-align: center; font-size: 13px; line-height: 1.65; }
+    .empty-state strong { display: block; color: var(--ink-soft); font-size: 15px; }
+    .spinner { width: 26px; height: 26px; border: 3px solid #dbeafe; border-top-color: var(--blue); border-radius: 50%; animation: spin 0.9s linear infinite; }
+    .footer { margin: 20px 0 0; color: var(--faint); font-size: 11.5px; line-height: 1.6; text-align: center; }
+    .noscript { margin: 20px auto; width: min(680px, calc(100% - 40px)); padding: 16px; border: 1px solid #fecaca; border-radius: 14px; color: #991b1b; background: #fff6f6; font-family: var(--font); }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { 0%, 100% { opacity: 0.4; transform: scale(0.9); } 50% { opacity: 1; transform: scale(1.1); } }
+
+    @media (max-width: 960px) {
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .panel-head { align-items: flex-start; flex-direction: column; }
+      .controls { width: 100%; justify-content: flex-start; }
+      .search-box { flex: 1; min-width: 190px; }
+      .search-box input { width: 100%; }
+    }
+    @media (max-width: 620px) {
+      .shell { width: min(100% - 24px, 1180px); padding-top: 18px; }
+      .topbar { align-items: flex-start; margin-bottom: 18px; }
+      .brand-mark { width: 42px; height: 42px; flex-basis: 42px; border-radius: 13px; }
+      .brand-mark svg { width: 24px; height: 24px; }
+      .eyebrow { font-size: 9.5px; }
+      h1 { font-size: 21px; }
+      .top-actions { gap: 7px; }
+      .sync-chip { min-height: 32px; padding: 0 10px; font-size: 11px; }
+      .button { min-height: 36px; padding: 0 11px; font-size: 12px; }
+      .auth-card { padding: 28px 22px 24px; border-radius: 23px; }
+      .auth-card h2 { font-size: 23px; }
+      .panel { padding: 16px; border-radius: 20px; }
+      .stat-card { min-height: 141px; padding: 15px 15px 15px; border-radius: 17px; }
+      .stat-label { font-size: 11.5px; }
+      .stat-value { font-size: 32px; }
+      .stat-sync .stat-value { font-size: 23px; }
+      .stat-icon { width: 29px; height: 29px; border-radius: 9px; }
+      .stat-icon svg { width: 16px; height: 16px; }
+      .meter { right: 15px; bottom: 15px; left: 15px; }
+      .segmented button { padding: 0 10px; }
+      .device-grid { grid-template-columns: 1fr; }
+      .controls { align-items: stretch; flex-direction: column; }
+      .search-box { width: 100%; flex: none; }
+      .segmented { align-self: flex-start; }
+    }
+    @media (max-width: 365px) {
+      .stats { gap: 9px; }
+      .stat-card { padding: 13px 12px; }
+      .stat-value { font-size: 29px; }
+      .stat-sync .stat-value { font-size: 20px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/>
+            <rect x="7" y="7" width="10" height="10" rx="3"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <div>
+          <p class="eyebrow">HA RELAY</p>
+          <h1>设备监控台</h1>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="sync-chip is-loading" id="sync-state"><span class="sync-dot"></span><span id="sync-label">等待登录</span></div>
+        <button class="button" id="refresh-button" type="button" title="立即刷新设备状态" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4L20 16"/><path d="M20 20v-4h-4"/></svg>
+          <span>刷新</span>
+        </button>
+        <button class="button" id="logout-button" type="button" hidden>退出</button>
+      </div>
+    </header>
+
+    <section class="auth-shell" id="login-view" aria-labelledby="login-title">
+      <div class="auth-card">
+        <div class="lock-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="10" width="14" height="10" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <p class="kicker">管理员入口</p>
+        <h2 id="login-title">登录设备监控台</h2>
+        <p class="lede">输入中继服务器配置的 <code>RELAY_ADMIN_TOKEN</code>，查看已接入的 HAOS 设备和实时在线状态。</p>
+        <form class="login-form" id="login-form" novalidate>
+          <label class="field-label" for="admin-token">管理员令牌</label>
+          <div class="password-wrap">
+            <input id="admin-token" name="admin-token" type="password" placeholder="请输入管理员令牌" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="login-error">
+            <button class="text-button" id="toggle-token" type="button" aria-label="显示管理员令牌" aria-pressed="false">显示</button>
+          </div>
+          <p class="form-error" id="login-error" role="alert" hidden></p>
+          <button class="button primary" id="login-button" type="submit">
+            <span id="login-button-label">进入监控台</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+          </button>
+        </form>
+        <p class="privacy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 2.8 8.2 7 10 4.2-1.8 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>令牌只保存在当前浏览器标签页，关闭标签页后会自动清除。</span>
+        </p>
+      </div>
+    </section>
+
+    <section id="dashboard-view" hidden>
+      <div class="error-banner" id="error-banner" role="alert" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+        <span id="error-text"></span>
+        <button id="banner-retry-button" type="button">重试</button>
+      </div>
+
+      <section class="stats" aria-label="设备状态总览">
+        <article class="stat-card stat-total">
+          <div class="stat-head">
+            <span class="stat-label">设备总数</span>
+            <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="12" rx="2.5"/><path d="M8 20h8"/><path d="M12 16v4"/><path d="M8 8h.01"/><path d="M12 8h.01"/><path d="M16 8h.01"/></svg></span>
+          </div>
+          <div class="stat-value" id="total-count">—</div>
+          <div class="stat-foot">已注册的 HAOS 设备</div>
+        </article>
+        <article class="stat-card stat-online">
+          <div class="stat-head">
+            <span class="stat-label">在线设备</span>
+            <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13a12 12 0 0 1 16 0"/><path d="M7 16.5a7.5 7.5 0 0 1 10 0"/><path d="M10 20a3.2 3.2 0 0 1 4 0"/></svg></span>
+          </div>
+          <div class="stat-value" id="online-count">—</div>
+          <div class="stat-foot" id="online-rate">等待数据</div>
+          <div class="meter" aria-hidden="true"><span id="online-meter"></span></div>
+        </article>
+        <article class="stat-card stat-offline">
+          <div class="stat-head">
+            <span class="stat-label">离线设备</span>
+            <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 18 18"/><path d="M8.5 14.5a5 5 0 0 1 6.4-.6"/><path d="M5 11a10 10 0 0 1 5.1-2.6"/><path d="M14.4 8.3A10 10 0 0 1 19 11"/><path d="M19.7 15.2a7.6 7.6 0 0 1-1.2 1.3"/><path d="M10 19.5a3.2 3.2 0 0 1 4 0"/></svg></span>
+          </div>
+          <div class="stat-value" id="offline-count">—</div>
+          <div class="stat-foot" id="offline-hint">等待设备上报心跳</div>
+        </article>
+        <article class="stat-card stat-sync">
+          <div class="stat-head">
+            <span class="stat-label">最近同步</span>
+            <span class="stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+          </div>
+          <div class="stat-value" id="sync-time">—</div>
+          <div class="stat-foot">每 5 秒自动刷新</div>
+        </article>
+      </section>
+
+      <section class="panel" aria-labelledby="devices-title">
+        <div class="panel-head">
+          <div>
+            <h2 id="devices-title">HAOS 设备</h2>
+            <p class="panel-sub" id="device-summary">等待设备数据</p>
+          </div>
+          <div class="controls">
+            <div class="segmented" role="group" aria-label="按在线状态筛选">
+              <button type="button" class="filter-button is-active" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" class="filter-button" data-filter="online" aria-pressed="false">在线</button>
+              <button type="button" class="filter-button" data-filter="offline" aria-pressed="false">离线</button>
+            </div>
+            <label class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+              <input id="search-input" type="search" placeholder="搜索设备名称或 ID" aria-label="搜索设备名称或 ID" autocomplete="off" spellcheck="false">
+            </label>
+          </div>
+        </div>
+        <div class="empty-state" id="loading-view"><div class="spinner" aria-hidden="true"></div><span>正在读取设备状态…</span></div>
+        <div class="empty-state" id="empty-view" hidden>
+          <strong>还没有已注册的 HAOS 设备</strong>
+          <span>请在服务器初始化数据中添加设备与访问权限，然后让 HAOS 加载项连接到本中继。</span>
+        </div>
+        <div class="empty-state" id="no-match-view" hidden>
+          <strong>没有符合条件的设备</strong>
+          <span>可以清除搜索内容，或切换到其他在线状态筛选。</span>
+        </div>
+        <div class="device-grid" id="device-grid"></div>
+      </section>
+      <p class="footer">HA Relay Dashboard · 在线状态来自中继服务的实时 WebSocket 会话</p>
+    </section>
+  </main>
+
+  <template id="device-card-template">
+    <article class="device-card">
+      <header class="device-head">
+        <div class="device-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>
+        </div>
+        <div class="device-title">
+          <h3 class="device-name"></h3>
+          <p class="device-id"></p>
+        </div>
+        <span class="status-pill"><span class="status-dot"></span><span class="status-text"></span></span>
+      </header>
+      <dl class="device-meta">
+        <div>
+          <dt class="last-seen-label">最近心跳</dt>
+          <dd><span class="meta-relative last-seen-relative"></span><span class="meta-absolute last-seen-absolute"></span></dd>
+        </div>
+        <div>
+          <dt class="uptime-label">已在线</dt>
+          <dd><span class="meta-relative uptime-relative"></span><span class="meta-absolute uptime-absolute"></span></dd>
+        </div>
+      </dl>
+      <div class="entities">
+        <div class="entities-head"><span>允许控制的实体</span><span class="entity-count"></span></div>
+        <div class="entity-chips"></div>
+      </div>
+    </article>
+  </template>
+
+  <noscript><p class="noscript">设备监控台需要启用 JavaScript 才能读取实时设备状态。</p></noscript>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const TOKEN_KEY = 'ha-relay-admin-token';
+      const REFRESH_MS = 5000;
+      const state = {
+        token: '',
+        data: null,
+        loadedAt: 0,
+        loading: false,
+        loginBusy: false,
+        filter: 'all',
+        query: '',
+        refreshTimer: null,
+        tickTimer: null,
+        cards: new Map()
+      };
+
+      const el = {
+        loginView: document.getElementById('login-view'),
+        loginForm: document.getElementById('login-form'),
+        loginError: document.getElementById('login-error'),
+        loginButton: document.getElementById('login-button'),
+        loginButtonLabel: document.getElementById('login-button-label'),
+        tokenInput: document.getElementById('admin-token'),
+        toggleToken: document.getElementById('toggle-token'),
+        dashboardView: document.getElementById('dashboard-view'),
+        refreshButton: document.getElementById('refresh-button'),
+        logoutButton: document.getElementById('logout-button'),
+        syncState: document.getElementById('sync-state'),
+        syncLabel: document.getElementById('sync-label'),
+        errorBanner: document.getElementById('error-banner'),
+        errorText: document.getElementById('error-text'),
+        bannerRetryButton: document.getElementById('banner-retry-button'),
+        totalCount: document.getElementById('total-count'),
+        onlineCount: document.getElementById('online-count'),
+        offlineCount: document.getElementById('offline-count'),
+        onlineRate: document.getElementById('online-rate'),
+        onlineMeter: document.getElementById('online-meter'),
+        offlineHint: document.getElementById('offline-hint'),
+        syncTime: document.getElementById('sync-time'),
+        deviceSummary: document.getElementById('device-summary'),
+        loadingView: document.getElementById('loading-view'),
+        emptyView: document.getElementById('empty-view'),
+        noMatchView: document.getElementById('no-match-view'),
+        deviceGrid: document.getElementById('device-grid'),
+        searchInput: document.getElementById('search-input'),
+        cardTemplate: document.getElementById('device-card-template')
+      };
+
+      function isValidPayload(payload) {
+        return Boolean(
+          payload &&
+          payload.ok === true &&
+          typeof payload.server_time === 'string' &&
+          payload.summary &&
+          Array.isArray(payload.devices)
+        );
+      }
+
+      function errorMessage(payload, status) {
+        if (payload && payload.error && payload.error.message) {
+          return payload.error.message;
+        }
+        if (status === 401) return '管理员令牌无效';
+        return '服务器返回错误（HTTP ' + status + '）';
+      }
+
+      async function requestOverview(token) {
+        let response;
+        try {
+          response = await fetch('/api/v1/admin/overview', {
+            method: 'GET',
+            cache: 'no-store',
+            headers: {
+              'Accept': 'application/json',
+              'Authorization': 'Bearer ' + token
+            }
+          });
+        } catch (_) {
+          throw new Error('无法连接中继服务器，请检查网络或服务是否正在运行。');
+        }
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch (_) {
+          payload = null;
+        }
+        return { response, payload };
+      }
+
+      function setLoginError(message) {
+        el.loginError.textContent = message || '';
+        el.loginError.hidden = !message;
+      }
+
+      function setLoginBusy(busy) {
+        state.loginBusy = busy;
+        el.loginButton.disabled = busy;
+        el.loginButtonLabel.textContent = busy ? '正在验证…' : '进入监控台';
+      }
+
+      function setDashboardBusy(busy) {
+        el.refreshButton.disabled = busy;
+        el.refreshButton.classList.toggle('is-spinning', busy);
+        el.bannerRetryButton.disabled = busy;
+      }
+
+      function setSync(kind, label) {
+        el.syncState.className = 'sync-chip ' + kind;
+        el.syncLabel.textContent = label;
+      }
+
+      function showError(message) {
+        el.errorText.textContent = message;
+        el.errorBanner.hidden = false;
+      }
+
+      function clearError() {
+        el.errorText.textContent = '';
+        el.errorBanner.hidden = true;
+      }
+
+      function stopTimers() {
+        if (state.refreshTimer !== null) {
+          clearInterval(state.refreshTimer);
+          state.refreshTimer = null;
+        }
+        if (state.tickTimer !== null) {
+          clearInterval(state.tickTimer);
+          state.tickTimer = null;
+        }
+      }
+
+      function startTimers() {
+        stopTimers();
+        state.refreshTimer = setInterval(() => {
+          if (!document.hidden) loadOverview();
+        }, REFRESH_MS);
+        state.tickTimer = setInterval(renderTimes, 1000);
+      }
+
+      function showLogin(message) {
+        stopTimers();
+        state.token = '';
+        state.data = null;
+        state.loadedAt = 0;
+        state.loading = false;
+        state.cards.clear();
+        try {
+          sessionStorage.removeItem(TOKEN_KEY);
+        } catch (_) {
+          // sessionStorage can be unavailable in private or hardened browsers.
+        }
+        el.dashboardView.hidden = true;
+        el.loginView.hidden = false;
+        el.refreshButton.hidden = true;
+        el.logoutButton.hidden = true;
+        el.tokenInput.value = '';
+        el.tokenInput.type = 'password';
+        el.toggleToken.textContent = '显示';
+        el.toggleToken.setAttribute('aria-pressed', 'false');
+        el.toggleToken.setAttribute('aria-label', '显示管理员令牌');
+        setDashboardBusy(false);
+        setLoginBusy(false);
+        setLoginError(message || '');
+        setSync('is-loading', '等待登录');
+        renderDashboard();
+        el.tokenInput.focus();
+      }
+
+      function enterDashboard(token, payload) {
+        state.token = token;
+        state.data = payload;
+        state.loadedAt = Date.now();
+        try {
+          sessionStorage.setItem(TOKEN_KEY, token);
+        } catch (_) {
+          // Continuing without persistence still lets the dashboard work.
+        }
+        el.loginView.hidden = true;
+        el.dashboardView.hidden = false;
+        el.refreshButton.hidden = false;
+        el.logoutButton.hidden = false;
+        el.tokenInput.value = '';
+        clearError();
+        setLoginError('');
+        setSync('is-online', '实时连接');
+        renderDashboard();
+        startTimers();
+      }
+
+      async function handleLogin(event) {
+        event.preventDefault();
+        if (state.loginBusy) return;
+        const token = el.tokenInput.value.trim();
+        if (!token) {
+          setLoginError('请输入管理员令牌。');
+          el.tokenInput.focus();
+          return;
+        }
+        setLoginBusy(true);
+        setLoginError('');
+        try {
+          const { response, payload } = await requestOverview(token);
+          if (!response.ok) {
+            if (response.status === 401) {
+              setLoginError('管理员令牌无效，请检查后重试。');
+            } else if (response.status === 503) {
+              setLoginError(errorMessage(payload, 503) + '。请在服务器环境变量设置 RELAY_ADMIN_TOKEN 并重启服务。');
+            } else {
+              setLoginError(errorMessage(payload, response.status));
+            }
+            return;
+          }
+          if (!isValidPayload(payload)) {
+            setLoginError('服务器返回的数据格式不正确。');
+            return;
+          }
+          enterDashboard(token, payload);
+        } catch (error) {
+          setLoginError(error && error.message ? error.message : '登录失败，请稍后重试。');
+        } finally {
+          setLoginBusy(false);
+        }
+      }
+
+      async function loadOverview(options) {
+        if (!state.token || state.loading) return;
+        state.loading = true;
+        setDashboardBusy(true);
+        if (!state.data) {
+          el.loadingView.hidden = false;
+          setSync('is-loading', '正在同步');
+        }
+        try {
+          const { response, payload } = await requestOverview(state.token);
+          if (response.status === 401 || response.status === 503) {
+            const message = response.status === 503
+              ? errorMessage(payload, 503) + '。请在服务器环境变量设置 RELAY_ADMIN_TOKEN 并重启服务。'
+              : '管理员令牌已失效，请重新登录。';
+            showLogin(message);
+            return;
+          }
+          if (!response.ok) {
+            throw new Error(errorMessage(payload, response.status));
+          }
+          if (!isValidPayload(payload)) {
+            throw new Error('服务器返回的数据格式不正确。');
+          }
+          state.data = payload;
+          state.loadedAt = Date.now();
+          clearError();
+          setSync('is-online', '实时连接');
+          renderDashboard();
+        } catch (error) {
+          setSync('is-offline', '连接中断');
+          showError(error && error.message ? error.message : '刷新失败，请稍后重试。');
+          renderDashboard();
+        } finally {
+          state.loading = false;
+          setDashboardBusy(false);
+        }
+      }
+
+      function updateFilterButtons() {
+        document.querySelectorAll('.filter-button').forEach((button) => {
+          const active = button.dataset.filter === state.filter;
+          button.classList.toggle('is-active', active);
+          button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+      }
+
+      function buildDeviceCard(device) {
+        const fragment = el.cardTemplate.content.cloneNode(true);
+        const card = fragment.querySelector('.device-card');
+        card.dataset.deviceId = String(device.device_id || '');
+        card.classList.toggle('is-offline', !device.online);
+        card.querySelector('.device-name').textContent = device.name || device.device_id || '未命名设备';
+        card.querySelector('.device-id').textContent = device.device_id || '';
+        const pill = card.querySelector('.status-pill');
+        pill.classList.toggle('is-online', Boolean(device.online));
+        pill.classList.toggle('is-offline', !device.online);
+        card.querySelector('.status-text').textContent = device.online ? '在线' : '离线';
+
+        const chips = card.querySelector('.entity-chips');
+        const entities = Array.isArray(device.allowed_entities) ? device.allowed_entities : [];
+        entities.forEach((entity) => {
+          const chip = document.createElement('span');
+          chip.className = 'entity-chip';
+          chip.textContent = String(entity);
+          chips.appendChild(chip);
+        });
+        if (entities.length === 0) {
+          const empty = document.createElement('span');
+          empty.className = 'entity-empty';
+          empty.textContent = '未配置可控制实体';
+          chips.appendChild(empty);
+        }
+        card.querySelector('.entity-count').textContent = entities.length + ' 个';
+        return card;
+      }
+
+      function renderDashboard() {
+        if (!state.data) {
+          el.loadingView.hidden = true;
+          el.emptyView.hidden = true;
+          el.noMatchView.hidden = true;
+          el.deviceGrid.replaceChildren();
+          el.deviceGrid.hidden = true;
+          state.cards.clear();
+          el.totalCount.textContent = '—';
+          el.onlineCount.textContent = '—';
+          el.offlineCount.textContent = '—';
+          el.onlineRate.textContent = '等待数据';
+          el.onlineMeter.style.width = '0%';
+          el.offlineHint.textContent = '等待设备上报心跳';
+          el.syncTime.textContent = '—';
+          el.deviceSummary.textContent = '等待设备数据';
+          updateFilterButtons();
+          return;
+        }
+
+        const data = state.data;
+        const devices = data.devices;
+        const total = Number(data.summary.total_devices) || 0;
+        const online = Number(data.summary.online_devices) || 0;
+        const offline = Number(data.summary.offline_devices) || 0;
+        el.totalCount.textContent = String(total);
+        el.onlineCount.textContent = String(online);
+        el.offlineCount.textContent = String(offline);
+        el.onlineRate.textContent = total > 0 ? '在线占比 ' + Math.round((online / total) * 100) + '%' : '暂无设备';
+        el.onlineMeter.style.width = total > 0 ? Math.round((online / total) * 100) + '%' : '0%';
+        el.offlineHint.textContent = offline > 0 ? '检查加载项是否启动并保持联网' : '所有设备均在线';
+        el.syncTime.textContent = formatClock(data.server_time);
+        el.loadingView.hidden = true;
+
+        el.deviceGrid.replaceChildren();
+        state.cards.clear();
+        devices.forEach((device) => {
+          const card = buildDeviceCard(device);
+          state.cards.set(device.device_id, card);
+          el.deviceGrid.appendChild(card);
+        });
+        applyFilters();
+        renderTimes();
+      }
+
+      function applyFilters() {
+        const query = state.query.trim().toLowerCase();
+        let visible = 0;
+        const devices = state.data ? state.data.devices : [];
+        devices.forEach((device) => {
+          const card = state.cards.get(device.device_id);
+          if (!card) return;
+          const statusOk = state.filter === 'all' ||
+            (state.filter === 'online' && device.online) ||
+            (state.filter === 'offline' && !device.online);
+          const haystack = ((device.name || '') + ' ' + (device.device_id || '')).toLowerCase();
+          const textOk = !query || haystack.includes(query);
+          const show = Boolean(statusOk && textOk);
+          card.hidden = !show;
+          if (show) visible += 1;
+        });
+        const hasData = Boolean(state.data);
+        const total = devices.length;
+        el.emptyView.hidden = !(hasData && total === 0);
+        el.noMatchView.hidden = !(hasData && total > 0 && visible === 0);
+        el.deviceGrid.hidden = !(hasData && visible > 0);
+        if (!hasData) {
+          el.deviceSummary.textContent = '等待设备数据';
+        } else if (visible === total) {
+          el.deviceSummary.textContent = '共 ' + total + ' 台设备';
+        } else {
+          el.deviceSummary.textContent = '显示 ' + visible + ' / ' + total + ' 台设备';
+        }
+        updateFilterButtons();
+      }
+
+      function renderTimes() {
+        if (!state.data) return;
+        const base = Date.parse(state.data.server_time);
+        const now = Number.isFinite(base) ? base + (Date.now() - state.loadedAt) : Date.now();
+        state.data.devices.forEach((device) => {
+          const card = state.cards.get(device.device_id);
+          if (!card) return;
+
+          const seenLabel = card.querySelector('.last-seen-label');
+          const seenRelative = card.querySelector('.last-seen-relative');
+          const seenAbsolute = card.querySelector('.last-seen-absolute');
+          seenLabel.textContent = device.online ? '最近心跳' : '最后在线';
+          seenRelative.textContent = formatRelative(device.last_seen_at, now);
+          seenAbsolute.textContent = formatAbsolute(device.last_seen_at);
+          seenRelative.title = formatAbsolute(device.last_seen_at);
+
+          const uptimeLabel = card.querySelector('.uptime-label');
+          const uptimeRelative = card.querySelector('.uptime-relative');
+          const uptimeAbsolute = card.querySelector('.uptime-absolute');
+          if (device.online) {
+            uptimeLabel.textContent = '已在线';
+            uptimeRelative.textContent = formatDuration(device.connected_at, now);
+            uptimeAbsolute.textContent = device.connected_at ? '自 ' + formatAbsolute(device.connected_at) : '';
+            uptimeRelative.title = uptimeAbsolute.textContent;
+          } else {
+            uptimeLabel.textContent = '当前状态';
+            uptimeRelative.textContent = '等待重连';
+            uptimeAbsolute.textContent = '设备离线';
+            uptimeRelative.title = '';
+          }
+        });
+      }
+
+      function formatRelative(iso, nowMs) {
+        if (!iso) return '从未上报';
+        const value = Date.parse(iso);
+        if (!Number.isFinite(value)) return '时间未知';
+        const seconds = Math.max(0, Math.floor((nowMs - value) / 1000));
+        if (seconds < 5) return '刚刚';
+        if (seconds < 60) return seconds + ' 秒前';
+        if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前';
+        if (seconds < 86400) return Math.floor(seconds / 3600) + ' 小时前';
+        return Math.floor(seconds / 86400) + ' 天前';
+      }
+
+      function formatDuration(iso, nowMs) {
+        if (!iso) return '—';
+        const value = Date.parse(iso);
+        if (!Number.isFinite(value)) return '—';
+        const seconds = Math.max(0, Math.floor((nowMs - value) / 1000));
+        if (seconds < 60) return '不到 1 分钟';
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) return minutes + ' 分钟';
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) return hours + ' 小时 ' + (minutes % 60) + ' 分钟';
+        return Math.floor(hours / 24) + ' 天 ' + (hours % 24) + ' 小时';
+      }
+
+      function formatAbsolute(iso) {
+        if (!iso) return '—';
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return '时间未知';
+        const pad = (value) => String(value).padStart(2, '0');
+        return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+          pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      }
+
+      function formatClock(iso) {
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return '—';
+        const pad = (value) => String(value).padStart(2, '0');
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      }
+
+      el.loginForm.addEventListener('submit', handleLogin);
+      el.toggleToken.addEventListener('click', () => {
+        const show = el.tokenInput.type === 'password';
+        el.tokenInput.type = show ? 'text' : 'password';
+        el.toggleToken.textContent = show ? '隐藏' : '显示';
+        el.toggleToken.setAttribute('aria-pressed', show ? 'true' : 'false');
+        el.toggleToken.setAttribute('aria-label', show ? '隐藏管理员令牌' : '显示管理员令牌');
+        el.tokenInput.focus();
+      });
+      el.refreshButton.addEventListener('click', () => loadOverview());
+      el.bannerRetryButton.addEventListener('click', () => loadOverview());
+      el.logoutButton.addEventListener('click', () => showLogin(''));
+      el.searchInput.addEventListener('input', () => {
+        state.query = el.searchInput.value;
+        applyFilters();
+      });
+      document.querySelectorAll('.filter-button').forEach((button) => {
+        button.addEventListener('click', () => {
+          state.filter = button.dataset.filter || 'all';
+          applyFilters();
+        });
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && state.token && !state.loading) loadOverview();
+      });
+
+      let storedToken = '';
+      try {
+        storedToken = sessionStorage.getItem(TOKEN_KEY) || '';
+      } catch (_) {
+        storedToken = '';
+      }
+      if (storedToken) {
+        state.token = storedToken;
+        el.loginView.hidden = true;
+        el.dashboardView.hidden = false;
+        el.refreshButton.hidden = false;
+        el.logoutButton.hidden = false;
+        setSync('is-loading', '正在同步');
+        startTimers();
+        loadOverview();
+      } else {
+        showLogin('');
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,216 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+
+import 'models.dart';
+
+/// Generates a fresh 32-character hex idempotency key for one user intent.
+String generateRequestId() {
+  final random = Random.secure();
+  final buffer = StringBuffer();
+  for (var i = 0; i < 16; i++) {
+    buffer.write(random.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return buffer.toString();
+}
+
+/// REST client for the relay server. No Home Assistant token ever enters the app.
+class RelayApiClient {
+  RelayApiClient({
+    required String baseUrl,
+    required String token,
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 15),
+  }) : baseUrl = normalizeBaseUrl(baseUrl),
+       token = token.trim(),
+       _client = client ?? http.Client(),
+       _ownsClient = client == null,
+       _timeout = timeout {
+    if (this.token.isEmpty) {
+      throw ArgumentError.value(token, 'token', 'must not be empty');
+    }
+  }
+
+  final String baseUrl;
+  final String token;
+  final http.Client _client;
+  final bool _ownsClient;
+  final Duration _timeout;
+
+  static String normalizeBaseUrl(String input) {
+    var value = input.trim();
+    if (value.isEmpty) {
+      throw const FormatException('服务器地址不能为空');
+    }
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      throw const FormatException('服务器地址必须是 http:// 或 https:// 开头的完整地址');
+    }
+    if (uri.hasQuery || uri.hasFragment) {
+      throw const FormatException('服务器地址不能带查询参数或片段');
+    }
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    return value;
+  }
+
+  Uri _uri(String path) => Uri.parse('$baseUrl$path');
+
+  Map<String, String> get _headers => {
+    'Authorization': 'Bearer $token',
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+  };
+
+  Future<DeviceListing> listDevices() async {
+    final response = await _send(
+      () => _client.get(_uri('/api/v1/devices'), headers: _headers),
+    );
+    final root = _tryDecodeObject(response.body);
+    if (response.statusCode != 200 || root == null || root['ok'] != true) {
+      throw _exceptionFrom(response, root);
+    }
+    try {
+      return DeviceListing.fromJson(root);
+    } on FormatException catch (error) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确：${error.message}',
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
+  Future<EntityState> execute({
+    required String deviceId,
+    required String action,
+    required String entityId,
+    String? requestId,
+  }) async {
+    final id = requestId ?? generateRequestId();
+    final response = await _send(
+      () => _client.post(
+        _uri('/api/v1/devices/${Uri.encodeComponent(deviceId)}/commands'),
+        headers: _headers,
+        body: jsonEncode({
+          'request_id': id,
+          'action': action,
+          'entity_id': entityId,
+        }),
+      ),
+    );
+    final root = _tryDecodeObject(response.body);
+    if (response.statusCode != 200 || root == null || root['ok'] != true) {
+      throw _exceptionFrom(response, root, requestId: id);
+    }
+    final data = root['data'];
+    if (root['request_id'] != id || data is! Map<String, dynamic>) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确',
+        statusCode: response.statusCode,
+        requestId: id,
+      );
+    }
+    try {
+      return EntityState.fromJson(data);
+    } on FormatException catch (error) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确：${error.message}',
+        statusCode: response.statusCode,
+        requestId: id,
+      );
+    }
+  }
+
+  void close() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
+
+  Future<http.Response> _send(Future<http.Response> Function() request) async {
+    try {
+      return await request().timeout(_timeout);
+    } on TimeoutException {
+      throw RelayApiException(
+        code: 'client_timeout',
+        message: '请求超时，中继服务器或网络没有及时响应',
+      );
+    } on SocketException {
+      throw RelayApiException(
+        code: 'network_error',
+        message: '无法连接中继服务器，请检查地址、端口和网络',
+      );
+    } on HandshakeException {
+      throw RelayApiException(
+        code: 'tls_error',
+        message: 'HTTPS/WSS 证书校验失败，请检查服务器证书',
+      );
+    } on http.ClientException {
+      throw RelayApiException(
+        code: 'network_error',
+        message: '无法连接中继服务器，请检查地址、端口和网络',
+      );
+    }
+  }
+
+  static Map<String, dynamic>? _tryDecodeObject(String body) {
+    try {
+      final value = jsonDecode(body);
+      return value is Map<String, dynamic> ? value : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static Duration? _parseRetryAfter(String? header) {
+    final seconds = header == null ? null : int.tryParse(header.trim());
+    if (seconds == null || seconds < 0) {
+      return null;
+    }
+    return Duration(seconds: seconds);
+  }
+
+  static RelayApiException _exceptionFrom(
+    http.Response response,
+    Map<String, dynamic>? root, {
+    String? requestId,
+  }) {
+    String? code;
+    String? message;
+    String? responseRequestId;
+    String? deviceCode;
+    final rawError = root?['error'];
+    if (rawError is Map) {
+      if (rawError['code'] is String) {
+        code = rawError['code'] as String;
+      }
+      if (rawError['message'] is String) {
+        message = rawError['message'] as String;
+      }
+      if (rawError['request_id'] is String) {
+        responseRequestId = rawError['request_id'] as String;
+      }
+      if (rawError['device_code'] is String) {
+        deviceCode = rawError['device_code'] as String;
+      }
+    }
+    return RelayApiException(
+      code: code ?? 'http_${response.statusCode}',
+      message: message ?? '请求失败（HTTP ${response.statusCode}）',
+      statusCode: response.statusCode,
+      requestId: responseRequestId ?? requestId,
+      deviceCode: deviceCode,
+      retryAfter: _parseRetryAfter(response.headers['retry-after']),
+    );
+  }
+}

@@ -1,0 +1,161 @@
+# 方案总结、目标与实施路线
+
+## 1. 结论
+
+要用自有 Android App 同时控制多台 HAOS，优先采用**应用层中继**，而不是把每台 HAOS 的完整页面/API 通过 frp 一类隧道暴露出去。
+
+- **frp/网络层隧道**也能连接多台设备，但通常要按设备分配端口或子域名，还要处理泛域名证书；它搬的是完整端口，权限粒度粗，按 `device_id` 找设备的逻辑仍然要自己加一层网关。它更适合“临时远程打开完整 HA 页面”。
+- **应用层中继**让每台 HAOS 的加载项主动、长连接到同一台中继服务。App 只带用户 token 调中继；中继按 `device_id` 找对应连接，按白名单转发少量受控动作。它适合“自有 App 做多设备、受控控制”，不需要给 HAOS 开公网端口。
+
+两者不冲突：以后若需要远程维护完整 HA 页面，可以另设一个受限制的 Web 管理入口，和 App 控制通道分开。
+
+## 2. 目标
+
+### 2.1 要达成的结果
+
+1. **多设备**：多台 HAOS 各自运行一个加载项，可同时在线连接到一台中继；App 看到自己有权访问的设备并切换操作对象。
+2. **主动出站**：HAOS 无需公网 IP 或路由器端口映射；加载项向中继建立 WSS 长连接，断线自动重连。
+3. **权限在云端收口**：App 用户 token 与设备 token 分离；用户只能看到/操作被授权的 `device_id`，不能只靠伪造 `device_id` 越权。
+4. **受控动作**：只允许明确列出的服务动作和实体，不做任意 URL 透传、不把 Home Assistant 长期令牌放进 App 或中继。
+5. **简单可运营**：第一版用 Python 异步 WebSocket + SQLite；一个单进程中继即可起步，并提供 Docker 部署入口。
+
+### 2.2 最小 Demo 的验收标准
+
+| 验收点 | 本次结果 |
+|---|---|
+| App 可输入服务器地址和用户 token，列出授权设备及状态 | 已实现（Flutter） |
+| 两台模拟 HAOS 同时在线，通过中继分别读写不同设备 | 已通过本机双设备冒烟测试 |
+| 无权限用户、未知实体、非白名单动作被拒绝 | 已通过服务器测试与冒烟测试 |
+| 离线、超时、重复请求、重连等基本错误路径 | 已通过服务器测试（离线/超时/幂等/设备重连替换） |
+| 真实 HAOS 加载项只调用本机 HA API | 加载项逻辑通过端到端测试（用假 HA API 代替真实 Core）；真实 HAOS 安装尚待现场验收 |
+| Android 可运行 | Flutter 静态检查和 13 个测试通过；debug APK 已构建，清单与签名已校验；真机/模拟器页面操作待现场验收 |
+| 服务器可上云 | 已提供 Dockerfile/Compose/Caddy 配置；当前机器无 Docker，容器和公网 TLS 尚未实机验证 |
+
+### 2.3 第一版明确不做
+
+- 不做完整 HA 管理页面、任意 URL/WebSocket 透传到 HA、通用 HTTP 代理。
+- 不支持任意服务与参数（调光、空调模式、脚本等）；只支持开/关灯、开/关开关、读状态。
+- 不做公网推送、实时订阅、离线命令队列、离线补发。控制命令过期不补发。
+- 不做多租户后台、第三方登录、计费、设备注册审批 UI；Demo 使用 bootstrap 种子数据。
+- 不做多个中继实例之间的连接路由；单进程内存在线表。
+
+## 3. 目标架构与关键设计
+
+```text
+ Android App（Flutter）
+   │ HTTPS + Bearer 用户 token
+   ▼
+自有云服务器：relay（aiohttp，单进程）
+   ├── 用户/设备/权限：SQLite（bootstrap 首次装填）
+   ├── 内存在线表：device_id → 当前 WSS 连接
+   ├── 校验用户是否有权限操作 device_id
+   ├── 按 request_id 把 App 请求与设备响应配对
+   └── 幂等缓存、离线/超时处理、日志
+          ▲
+          │ WSS（hello 用 device_id + device_token；心跳；请求/响应）
+          │ 每台 HAOS 一条出站长连接
+   ┌──────┴─────────────────┐
+   ▼                        ▼
+HAOS A 加载项            HAOS B 加载项      ……
+   │ 调用本机 Supervisor 注入的 API
+   ▼
+Home Assistant Core（light / switch / sensor）
+```
+
+### 3.1 身份、权限与连接
+
+- **App 用户**：中继签发/保存的用户 token（Demo 从 bootstrap 读取），只用于 App ↔ 中继。
+- **HAOS 设备**：每台有独立 `device_id` 和 `device_token`。加载项连接 `/ws/bridge` 后先发送 `hello`，中继验证设备 token 和声明的 `allowed_entities`，成功后记录在线连接并返回心跳周期。
+- **用户-设备授权**：中继对每次列表/命令请求检查 `(user_id, device_id)`；无权限与不存在的设备都返回 `403 forbidden`，避免枚举设备。
+- **单设备单连接**：同一 `device_id` 新连接成功认证后会替换旧连接；旧连接上的等待请求失败并由调用方决定是否重试。连接表只在单进程内存中有效。
+
+### 3.2 请求/响应协议（协议版本 1）
+
+App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
+
+```json
+{"request_id": "由 App 生成且重试保持不变", "action": "light.turn_on", "entity_id": "light.demo_kitchen"}
+```
+
+中继 → 加载项（WSS JSON）：
+
+```json
+{"type": "request", "request_id": "中继生成的内部 ID", "action": "light.turn_on", "entity_id": "light.demo_kitchen"}
+```
+
+加载项 → 中继：
+
+```json
+{"type": "response", "request_id": "原样返回内部 ID", "ok": true, "data": {"entity_id": "light.demo_kitchen", "state": "on", "...": "..."}}
+```
+
+失败时 `ok=false` 且带 `error.code` / `error.message`。服务器维护 `内部 request_id → 等待中的 HTTP 请求`；同一设备可以同时有多个进行中的请求，不能假设“一条连接同时只有一个请求”。
+
+### 3.3 白名单、状态与幂等
+
+- **动作白名单**：仅 `light.turn_on`、`light.turn_off`、`switch.turn_on`、`switch.turn_off`、`state.get`。动作服务的域必须与实体域匹配（例如不能用 `switch.turn_on` 操作 `light.*`）。
+- **实体白名单**：中继和加载项各校验一次；加载项上报的允许实体受中继配置上限限制（默认每设备 64 个）。
+- **读回状态**：`state.get` 调 HA 状态接口；开关动作调用服务后会再次读取该实体状态，作为命令结果返回。
+- **幂等**：幂等键为 `(user_id, device_id, App 的 request_id)`，默认缓存 60 秒。相同键且参数一致时：已成功的重放原结果/原错误；进行中则返回冲突；参数不一致则拒绝。内部 WS `request_id` 与 App `request_id` 不同，避免不同用户/设备的 ID 冲突。
+- **超时与断线**：设备离线立即 `503 device_offline`；等待超过默认 15 秒返回 `504 device_timeout`，中继随后忽略迟到响应；加载项已收到的任务仍可能在本地执行完。发送失败也按离线处理。控制命令不排队补发。
+
+### 3.4 HAOS 加载项
+
+- 加载项清单 [ha_addon/ha_relay_bridge/config.yaml](../ha_addon/ha_relay_bridge/config.yaml) 开启 `homeassistant_api: true`，Supervisor 注入 `SUPERVISOR_TOKEN`。
+- 配置项：`relay_url`、`device_id`、`device_token`、`allowed_entities`。非本机地址拒绝明文 `ws://`，必须 `wss://`。
+- 连接认证后按中继下发的周期（默认 20 秒）发送应用层 ping；对多个请求并发执行，心跳与请求共用一个发送锁；重连指数退避 1→30 秒。
+- 调用 HA 只使用 `http://supervisor/core/api`：读状态走 `/states/{entity_id}`，开关走 `/services/{domain}/{service}`，请求体仅包含该实体 ID。错误返回收敛为少量安全错误码，不把 HA 原文或令牌回传 App。
+- 当前 Demo 未做本地健康检查端点/Watchdog；生产化时补。
+
+### 3.5 部署
+
+- 本地/演示：Compose 只把 `127.0.0.1:8080` 映射到中继；SQLite 放命名卷；demo bootstrap 只读挂载。
+- 公网：`docker compose --profile tls up -d --build` 启动 Caddy，由它自动申请证书并把 HTTPS 与 WSS 都反代到 `relay:8080`。域名 A/AAAA 记录指向服务器，放行 80/443；切到真实域名与真实 token 后再开放。
+- 单机起步足够容纳几十到数千台长连接（取决于机器规格与消息量），但本 Demo 未做容量压测；内存表/单进程限制了高可用与水平扩展。
+
+## 4. 实施路线
+
+### 阶段 0：可运行 Demo（本次交付）
+
+- 三端代码：Flutter App、服务器中继、HAOS 加载项。
+- 协议 v1：鉴权、用户-设备权限、实体/动作白名单、请求关联、短时幂等、超时、离线、设备重连替换、心跳。
+- 本地模拟器、17 个 Python 测试、13 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
+- Docker/Compose/Caddy 部署脚本和使用说明。
+
+**退出条件**：本机全流程可跑通，相关自动化测试通过，文档能指导另一人本地启动。  
+**未完成项**：真实 HAOS 加载项安装验收、真实 Android 真机验收、公网域名 TLS 验收、Docker 实跑；这些需要真实环境。
+
+### 阶段 1：小范围试点（建议下一步）
+
+1. 在一台测试 HAOS 上安装加载项（把实体 ID/白名单换成真实值），用真实 App 走通开/关灯、读状态。
+2. 用真实域名起 Compose+Caddy，确认 App 用 `https://`、加载项用 `wss://`，证书自动续期正常。
+3. 停用所有 demo 用户/设备/token，换成强随机 token（建议服务端后续只存哈希），按真实用户分配设备。
+4. 补基本运维：日志落盘/轮转、SQLite 备份与恢复演练、告警、只开 80/443 的安全组、容器自动重启验证。
+5. 在真机和不同网络（Wi-Fi/移动数据）测试重试与离线提示；记录延迟和失败率并做小规模并发/长时间在线测试。
+
+**退出条件**：一段时间内真实用户稳定使用，无越权；断网/重启后能自动恢复；可找出问题日志。
+
+### 阶段 2：可运营版本
+
+1. **账号与设备管理**：注册/登录（短期 access token + 可撤销 refresh token）、设备绑定/解绑/重置密钥、管理员或用户自助授权；token 哈希存储，支持撤销。
+2. **数据库与多实例**：SQLite → PostgreSQL；设备连接仍由单个 gateway 实例持有，网关按 `device_id` 路由到连接所在实例（一致性哈希/注册表），或 Redis pub/sub 转投；等待响应和幂等缓存迁移到共享存储或按设备粘性路由。
+3. **风控与审计**：按用户/IP/设备限流、命令审计（脱敏）、异常登录/离线告警、token 轮换。
+4. **加载项加固**：Watchdog/健康检查、可观测日志、配置校验；升级和回滚流程；只支持必要动作和实体。
+5. **CI 与发布**：Python/Flutter 测试、Android 签名构建流水线，镜像版本固定，数据库迁移脚本和回滚方案。
+
+**退出条件**：支持预期并发和故障恢复，权限可撤销，出了问题能追溯、能回滚。
+
+### 阶段 3：体验扩展（按需求再做）
+
+- 实时状态推送：加载项只订阅白名单实体的 `state_changed`，通过已有 WSS 上报；中继再通过 App 的 WebSocket/SSE 或推送通道下发。不要无过滤广播 HA 全部事件。
+- 更多受控动作类型与参数 schema（调光、场景、空调模式等）；需要参数化协议，同时保持白名单与幂等语义。
+- 可选 MQTT 消息层以满足更大规模或设备侧已有 MQTT 基础设施；这是替代传输，不是第一步必须。
+- 若需要远程打开完整 HA，管理入口单独做、单独鉴权/限制，不与 App 控制端口混用。
+
+## 5. 主要风险与注意事项
+
+- **安全**：Demo 的 bootstrap 明文 token 只能演示；任何真实环境都要替换。生产后端要使用 HTTPS、拒绝弱/复用 token、限流并最小权限授权。
+- **幂等范围有限**：只对相同 `request_id` 的短时重试有效，不是跨重启持久幂等；`toggle`、相对增减等不可安全重试的动作不支持。
+- **单点故障**：单进程中继或单台云服务器宕机会使所有控制不可用，恢复后加载项会自动重连；阶段 2 再谈高可用。
+- **HA 实体差异**：bootstrap/模拟器用的是 `light.demo_kitchen` 等示例实体；真实 HAOS 必须在加载项配置和云端授权/白名单中都填实际实体 ID。
+- **未现场验证的部分不能当作已完成**：真实 HAOS 的加载项构建、真实 Android 真机、公网证书和 Docker 运行，需按阶段 1 清单逐项验收。
