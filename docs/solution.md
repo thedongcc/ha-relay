@@ -18,6 +18,9 @@
 3. **权限在云端收口**：App 用户 token 与设备 token 分离；用户只能看到/操作被授权的 `device_id`，不能只靠伪造 `device_id` 越权。
 4. **受控动作**：只允许明确列出的服务动作和实体，不做任意 URL 透传、不把 Home Assistant 长期令牌放进 App 或中继。
 5. **简单可运营**：第一版用 Python 异步 WebSocket + SQLite；一个单进程中继即可起步，并提供 Docker 部署入口。
+6. **HAOS 直接安装与更新**：把加载项放在公开 GitHub 仓库，提供 `repository.yaml`、`config.yaml` 和 CI 构建的镜像；在 HAOS 添加仓库后可以直接安装，新版本发布后在加载项页面点击“更新”。
+7. **服务器侧可观测**：提供带管理员令牌的网页监控台，可看到 HAOS 设备总数、在线/离线数量和每台设备的在线状态、最近心跳。
+8. **App 有直观示例**：连接后通过“一键开关灯”按钮就能控制 HAOS 中白名单允许的灯，同时保留设备/实体列表作为更多例子。
 
 ### 2.2 最小 Demo 的验收标准
 
@@ -28,7 +31,9 @@
 | 无权限用户、未知实体、非白名单动作被拒绝 | 已通过服务器测试与冒烟测试 |
 | 离线、超时、重复请求、重连等基本错误路径 | 已通过服务器测试（离线/超时/幂等/设备重连替换） |
 | 真实 HAOS 加载项只调用本机 HA API | 加载项逻辑通过端到端测试（用假 HA API 代替真实 Core）；真实 HAOS 安装尚待现场验收 |
-| Android 可运行 | Flutter 静态检查和 13 个测试通过；debug APK 已构建，清单与签名已校验；真机/模拟器页面操作待现场验收 |
+| 服务器网页显示在线设备 | 已实现只读监控台；21 个服务器测试通过；中继 + 模拟设备用无头浏览器实测显示总数 2、在线 1、离线 1，截图在 [docs/images/dashboard.png](images/dashboard.png) |
+| Android 可运行、可一键开关灯 | Flutter 静态检查、14 个测试通过；构建了 `1.1.0+2` debug APK；真机/模拟器中的页面操作待现场验收 |
+| HAOS 可直接从 GitHub 安装/更新 | 已提供根级加载项、仓库清单、版本化 `config.yaml` 和 GitHub Actions 镜像构建；真实 HAOS 安装与更新按钮待现场验收 |
 | 服务器可上云 | 已提供 Dockerfile/Compose/Caddy 配置；当前机器无 Docker，容器和公网 TLS 尚未实机验证 |
 
 ### 2.3 第一版明确不做
@@ -36,20 +41,21 @@
 - 不做完整 HA 管理页面、任意 URL/WebSocket 透传到 HA、通用 HTTP 代理。
 - 不支持任意服务与参数（调光、空调模式、脚本等）；只支持开/关灯、开/关开关、读状态。
 - 不做公网推送、实时订阅、离线命令队列、离线补发。控制命令过期不补发。
-- 不做多租户后台、第三方登录、计费、设备注册审批 UI；Demo 使用 bootstrap 种子数据。
+- 不做可写管理后台（网页监控台只读）、多租户后台、第三方登录、计费、设备注册审批 UI；Demo 使用 bootstrap 种子数据。
 - 不做多个中继实例之间的连接路由；单进程内存在线表。
 
 ## 3. 目标架构与关键设计
 
 ```text
- Android App（Flutter）
-   │ HTTPS + Bearer 用户 token
-   ▼
-自有云服务器：relay（aiohttp，单进程）
+ Android App（Flutter）                  浏览器（管理员）
+   │ HTTPS + Bearer 用户 token             │ HTTPS + Bearer 管理员 token
+   ▼                                        ▼
+自有云服务器：relay（aiohttp，单进程）─────┘
    ├── 用户/设备/权限：SQLite（bootstrap 首次装填）
    ├── 内存在线表：device_id → 当前 WSS 连接
    ├── 校验用户是否有权限操作 device_id
    ├── 按 request_id 把 App 请求与设备响应配对
+   ├── 只读网页监控台：GET /api/v1/admin/overview
    └── 幂等缓存、离线/超时处理、日志
           ▲
           │ WSS（hello 用 device_id + device_token；心跳；请求/响应）
@@ -101,7 +107,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 
 ### 3.4 HAOS 加载项
 
-- 加载项清单 [ha_addon/ha_relay_bridge/config.yaml](../ha_addon/ha_relay_bridge/config.yaml) 开启 `homeassistant_api: true`，Supervisor 注入 `SUPERVISOR_TOKEN`。
+- 加载项清单 [ha_relay_bridge/config.yaml](../ha_relay_bridge/config.yaml) 开启 `homeassistant_api: true`，Supervisor 注入 `SUPERVISOR_TOKEN`。
 - 配置项：`relay_url`、`device_id`、`device_token`、`allowed_entities`。非本机地址拒绝明文 `ws://`，必须 `wss://`。
 - 连接认证后按中继下发的周期（默认 20 秒）发送应用层 ping；对多个请求并发执行，心跳与请求共用一个发送锁；重连指数退避 1→30 秒。
 - 调用 HA 只使用 `http://supervisor/core/api`：读状态走 `/states/{entity_id}`，开关走 `/services/{domain}/{service}`，请求体仅包含该实体 ID。错误返回收敛为少量安全错误码，不把 HA 原文或令牌回传 App。
@@ -109,29 +115,45 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 
 ### 3.5 部署
 
-- 本地/演示：Compose 只把 `127.0.0.1:8080` 映射到中继；SQLite 放命名卷；demo bootstrap 只读挂载。
-- 公网：`docker compose --profile tls up -d --build` 启动 Caddy，由它自动申请证书并把 HTTPS 与 WSS 都反代到 `relay:8080`。域名 A/AAAA 记录指向服务器，放行 80/443；切到真实域名与真实 token 后再开放。
+- 本地/演示：Compose 只把 `127.0.0.1:8080` 映射到中继；SQLite 放命名卷；demo bootstrap 只读挂载；设置 `RELAY_ADMIN_TOKEN` 后从 `/` 打开只读监控台。
+- 公网：`docker compose --profile tls up -d --build` 启动 Caddy，由它自动申请证书并把 HTTPS 与 WSS 都反代到 `relay:8080`。域名 A/AAAA 记录指向服务器，放行 80/443；切到真实域名、强随机管理员 token 与实际设备/用户 token 后再开放。
 - 单机起步足够容纳几十到数千台长连接（取决于机器规格与消息量），但本 Demo 未做容量压测；内存表/单进程限制了高可用与水平扩展。
+
+### 3.6 网页监控台
+
+- 路由：`GET /` 和 `GET /dashboard` 返回自包含的 `dashboard.html`；页面请求 `GET /api/v1/admin/overview` 获取统计和设备列表。
+- 鉴权：页面要求输入管理员令牌，之后以 `Authorization: Bearer <RELAY_ADMIN_TOKEN>` 调接口；令牌只保存在当前标签页的 `sessionStorage`，不写 Cookie/localStorage。`RELAY_ADMIN_TOKEN` 为空时返回 `503 dashboard_disabled`；错误/缺失令牌返回 `401 invalid_admin_token`。
+- 数据：`summary.total_devices`、`online_devices`、`offline_devices`；每个设备包含 `device_id`、`name`、`online`、`connected_at`、`last_seen_at`、`allowed_entities`。在线状态来自中继内存中的真实 WebSocket 会话，不依赖 App 上报。
+- 展示：在线率/进度条、最近同步时间、设备卡在线徽标与最近心跳、已在线时长、最后在线时间、允许的实体、在线/离线筛选、名称/ID 搜索；每 5 秒轮询，页面不可见时暂停。网页不提供开关灯或修改权限，避免把只读监控面扩大成写后台。
+
+### 3.7 GitHub 仓库分发与加载项更新
+
+- 仓库根目录 `repository.yaml` 让 HAOS 可以把 GitHub 仓库添加为加载项仓库；根级 `ha_relay_bridge/config.yaml` 是加载项元数据，`version` 为发布版本，`image` 指向 GHCR。
+- `.github/workflows/build-addon.yml` 在 `ha_relay_bridge/**` 或流水线本身变化后触发：读取元数据 → 生成 amd64/aarch64 矩阵 → 分别构建镜像并推送 `ghcr.io/thedongcc/ha-relay-bridge:<version>` → 发布多架构 manifest。
+- 一次更新的发布流程：改代码、提升 `config.yaml` 的 `version`、推送 `main`、等待 Actions 成功。HAOS 里刷新加载项商店即可看到“更新”，Supervisor 拉取同版本镜像并保留配置。
+- 待现场确认：仓库首次被 HAOS 添加、镜像包公开可拉取、Supervisor 的“更新”按钮确实出现。CI 成功不等于真实 HAOS 安装已经验收。
 
 ## 4. 实施路线
 
-### 阶段 0：可运行 Demo（本次交付）
+### 阶段 0：可运行 Demo（已交付，本轮加入分发、监控台与一键示例）
 
-- 三端代码：Flutter App、服务器中继、HAOS 加载项。
+- 三端代码：Flutter App、服务器中继、HAOS 加载项；公开 GitHub 仓库与 Actions 加载项镜像流水线。
 - 协议 v1：鉴权、用户-设备权限、实体/动作白名单、请求关联、短时幂等、超时、离线、设备重连替换、心跳。
-- 本地模拟器、17 个 Python 测试、13 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
+- 服务器只读网页监控台：设备总数/在线/离线、设备在线状态和心跳；管理员令牌保护。
+- App 的一键示例灯按钮与实体/设备列表；本地模拟器、21 个 Python 测试、14 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
 - Docker/Compose/Caddy 部署脚本和使用说明。
 
 **退出条件**：本机全流程可跑通，相关自动化测试通过，文档能指导另一人本地启动。  
-**未完成项**：真实 HAOS 加载项安装验收、真实 Android 真机验收、公网域名 TLS 验收、Docker 实跑；这些需要真实环境。
+**未完成项**：真实 HAOS 通过 GitHub 仓库安装及点击更新验收、真实 Android 真机验收、公网域名 TLS 验收、Docker 实跑；这些需要真实环境。
 
 ### 阶段 1：小范围试点（建议下一步）
 
-1. 在一台测试 HAOS 上安装加载项（把实体 ID/白名单换成真实值），用真实 App 走通开/关灯、读状态。
-2. 用真实域名起 Compose+Caddy，确认 App 用 `https://`、加载项用 `wss://`，证书自动续期正常。
-3. 停用所有 demo 用户/设备/token，换成强随机 token（建议服务端后续只存哈希），按真实用户分配设备。
-4. 补基本运维：日志落盘/轮转、SQLite 备份与恢复演练、告警、只开 80/443 的安全组、容器自动重启验证。
-5. 在真机和不同网络（Wi-Fi/移动数据）测试重试与离线提示；记录延迟和失败率并做小规模并发/长时间在线测试。
+1. 在一台测试 HAOS 的加载项商店添加 `https://github.com/thedongcc/ha-relay`，安装 HA Relay Bridge；把实体 ID/白名单换成真实值，启动后确认日志连接成功。做一次版本 bump，验证 Actions 完成后加载项详情页出现“更新”并可点击升级且配置保留。
+2. 用真实 App 的“快捷示例 · 一键开关灯”与实体列表走通开/关灯、读状态。
+3. 用真实域名起 Compose+Caddy，确认 App 用 `https://`、加载项用 `wss://`、监控台用 `https://你的域名/`，证书自动续期正常。
+4. 停用所有 demo 用户/设备/token，换成强随机 token（建议服务端后续只存哈希），为 `RELAY_ADMIN_TOKEN` 设置独立强随机值，按真实用户分配设备。
+5. 补基本运维：日志落盘/轮转、SQLite 备份与恢复演练、告警、只开 80/443 的安全组、容器自动重启验证。
+6. 在真机和不同网络（Wi-Fi/移动数据）测试重试与离线提示；记录延迟和失败率并做小规模并发/长时间在线测试。
 
 **退出条件**：一段时间内真实用户稳定使用，无越权；断网/重启后能自动恢复；可找出问题日志。
 
@@ -141,7 +163,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 2. **数据库与多实例**：SQLite → PostgreSQL；设备连接仍由单个 gateway 实例持有，网关按 `device_id` 路由到连接所在实例（一致性哈希/注册表），或 Redis pub/sub 转投；等待响应和幂等缓存迁移到共享存储或按设备粘性路由。
 3. **风控与审计**：按用户/IP/设备限流、命令审计（脱敏）、异常登录/离线告警、token 轮换。
 4. **加载项加固**：Watchdog/健康检查、可观测日志、配置校验；升级和回滚流程；只支持必要动作和实体。
-5. **CI 与发布**：Python/Flutter 测试、Android 签名构建流水线，镜像版本固定，数据库迁移脚本和回滚方案。
+5. **CI 与发布**：在现有加载项镜像流水线上补 Python/Flutter 测试和 Android 正式签名构建；数据库迁移脚本、失败回滚方案、发布说明和流水线状态检查。
 
 **退出条件**：支持预期并发和故障恢复，权限可撤销，出了问题能追溯、能回滚。
 
@@ -155,6 +177,8 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 ## 5. 主要风险与注意事项
 
 - **安全**：Demo 的 bootstrap 明文 token 只能演示；任何真实环境都要替换。生产后端要使用 HTTPS、拒绝弱/复用 token、限流并最小权限授权。
+- **监控台凭据**：管理员令牌是查看全部设备在线状态的高权限凭据，必须独立于用户 token、足够随机、只通过 HTTPS 传输，不能写进 App 或公开仓库；网页只读，不返回设备 token。
+- **更新链依赖外部服务**：GitHub Actions、GHCR 可达性和包可见性都会影响“点击更新”。真实 HAOS 测试需确认镜像 manifest、版本标签及 `config.yaml` 版本一致。
 - **幂等范围有限**：只对相同 `request_id` 的短时重试有效，不是跨重启持久幂等；`toggle`、相对增减等不可安全重试的动作不支持。
 - **单点故障**：单进程中继或单台云服务器宕机会使所有控制不可用，恢复后加载项会自动重连；阶段 2 再谈高可用。
 - **HA 实体差异**：bootstrap/模拟器用的是 `light.demo_kitchen` 等示例实体；真实 HAOS 必须在加载项配置和云端授权/白名单中都填实际实体 ID。
