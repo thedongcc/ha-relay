@@ -44,14 +44,26 @@ jobs:
           INFO_DESCRIPTION: ${{ steps.info.outputs.description }}
           INFO_URL: ${{ steps.info.outputs.url }}
         run: |
-          image="$INFO_IMAGE"
+          # The info action serializes outputs as JSON strings, so strip the
+          # surrounding double quotes before passing them to the builder.
+          quote_strip() {
+            local value="$1"
+            value="${value#\"}"
+            value="${value%\"}"
+            printf '%s' "$value"
+          }
+          image="$(quote_strip "$INFO_IMAGE")"
+          version="$(quote_strip "$INFO_VERSION")"
+          name="$(quote_strip "$INFO_NAME")"
+          description="$(quote_strip "$INFO_DESCRIPTION")"
+          url="$(quote_strip "$INFO_URL")"
           echo "image_name=${image##*/}" >> "$GITHUB_OUTPUT"
           echo "registry_prefix=${image%/*}" >> "$GITHUB_OUTPUT"
-          echo "version=$INFO_VERSION" >> "$GITHUB_OUTPUT"
-          echo "name=$INFO_NAME" >> "$GITHUB_OUTPUT"
-          echo "description=$INFO_DESCRIPTION" >> "$GITHUB_OUTPUT"
-          if [ -n "$INFO_URL" ] && [ "$INFO_URL" != "null" ]; then
-            echo "url=$INFO_URL" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "description=$description" >> "$GITHUB_OUTPUT"
+          if [ -n "$url" ] && [ "$url" != "null" ]; then
+            echo "url=$url" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Prepare multi-arch matrix
