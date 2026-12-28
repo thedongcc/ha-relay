@@ -131,7 +131,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - 仓库根目录 `repository.yaml` 让 HAOS 可以把 GitHub 仓库添加为加载项仓库；根级 `ha_relay_bridge/config.yaml` 是加载项元数据，`version` 为发布版本，`image` 指向 GHCR。
 - `.github/workflows/build-addon.yml` 在 `ha_relay_bridge/**` 或流水线本身变化后触发：读取元数据 → 生成 amd64/aarch64 矩阵 → 分别构建镜像并推送 `ghcr.io/thedongcc/ha-relay-bridge:<version>` → 发布多架构 manifest。
 - 一次更新的发布流程：改代码、提升 `config.yaml` 的 `version`、推送 `main`、等待 Actions 成功。HAOS 里刷新加载项商店即可看到“更新”，Supervisor 拉取同版本镜像并保留配置。
-- 待现场确认：仓库首次被 HAOS 添加、镜像包公开可拉取、Supervisor 的“更新”按钮确实出现。CI 成功不等于真实 HAOS 安装已经验收。
+- 已验证：GitHub Actions 成功构建 amd64/aarch64 镜像并发布多架构 manifest，匿名从 GHCR 拉取 `0.2.0` 返回 HTTP 200。待现场确认：仓库首次被 HAOS 添加、Supervisor 的“更新”按钮确实出现。CI 成功不等于真实 HAOS 安装已经验收。
 
 ## 4. 实施路线
 
@@ -142,6 +142,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - 服务器只读网页监控台：设备总数/在线/离线、设备在线状态和心跳；管理员令牌保护。
 - App 的一键示例灯按钮与实体/设备列表；本地模拟器、21 个 Python 测试、14 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
 - Docker/Compose/Caddy 部署脚本和使用说明。
+- 远端验证：加载项 Actions 流水线（run `52261822532`）全绿并发布 `0.2.0` 多架构镜像；Android Actions 流水线（run `52262554455`）全绿并发布 `app-v1.1.0` Release 附件。
 
 **退出条件**：本机全流程可跑通，相关自动化测试通过，文档能指导另一人本地启动。  
 **未完成项**：真实 HAOS 通过 GitHub 仓库安装及点击更新验收、真实 Android 真机验收、公网域名 TLS 验收、Docker 实跑；这些需要真实环境。
@@ -182,4 +183,4 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - **幂等范围有限**：只对相同 `request_id` 的短时重试有效，不是跨重启持久幂等；`toggle`、相对增减等不可安全重试的动作不支持。
 - **单点故障**：单进程中继或单台云服务器宕机会使所有控制不可用，恢复后加载项会自动重连；阶段 2 再谈高可用。
 - **HA 实体差异**：bootstrap/模拟器用的是 `light.demo_kitchen` 等示例实体；真实 HAOS 必须在加载项配置和云端授权/白名单中都填实际实体 ID。
-- **未现场验证的部分不能当作已完成**：真实 HAOS 的加载项构建、真实 Android 真机、公网证书和 Docker 运行，需按阶段 1 清单逐项验收。
+- **未现场验证的部分不能当作已完成**：真实 HAOS 的加载项安装/点击更新、真实 Android 真机、公网证书和 Docker 运行，需按阶段 1 清单逐项验收。

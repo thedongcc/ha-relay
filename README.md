@@ -1,6 +1,7 @@
 # HA Relay · 多设备 Home Assistant 中继
 
 [![Build add-on](https://github.com/thedongcc/ha-relay/actions/workflows/build-addon.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-addon.yml)
+[![Build Android demo APK](https://github.com/thedongcc/ha-relay/actions/workflows/build-app.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-app.yml)
 
 让多个 HAOS 设备通过加载项主动连接一台中继服务器；Android App 带用户 token 和 `device_id` 发请求，中继只转发白名单内的开关灯/开关动作。HAOS 不需要公网 IP，也不用在路由器上开端口。
 
@@ -22,6 +23,7 @@
 | HAOS 加载项 | [ha_relay_bridge/](ha_relay_bridge/) | 仓库根级加载项；读取 HA 配置；WSS 长连接；心跳；并发请求；指数退避重连；调用 Supervisor 注入的本机 HA API |
 | Android App | [app/](app/) | Flutter；连接页、设备/实体状态、**“快捷示例 · 一键开关灯”按钮**、实体开关、刷新、加载/离线/错误/重试状态 |
 | 加载项自动构建 | [.github/workflows/build-addon.yml](.github/workflows/build-addon.yml) | 推送改动后由 GitHub Actions 构建 amd64/aarch64 镜像，推送到 `ghcr.io/thedongcc/ha-relay-bridge` 并发布多架构 manifest |
+| Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并发布到 GitHub Release（`app-v1.1.0`） |
 | 部署示例 | [docker-compose.yml](docker-compose.yml)、[deploy/Caddyfile](deploy/Caddyfile)、[.env.example](.env.example) | 中继 + 可选 Caddy 自动 HTTPS；本地只监听 `127.0.0.1`；SQLite 放命名卷 |
 | 模拟与测试 | [server/demo/](server/demo/)、[server/tests/](server/tests/)、[app/test/](app/test/) | 本地模拟 HAOS 设备；真实加载项代码 + 假 HA API 的端到端测试；Flutter 单元/组件测试 |
 
@@ -235,7 +237,9 @@ ha-relay-demo/
 ├── repository.yaml                  HA 加载项仓库清单
 ├── docs/solution.md                 方案、目标、实施路线
 ├── docs/images/dashboard.png        实际运行的网页监控台截图
-├── .github/workflows/build-addon.yml  多架构加载项镜像构建和发布
+├── .github/workflows/
+│   ├── build-addon.yml                多架构加载项镜像构建和发布
+│   └── build-app.yml                  Flutter 测试、APK 构建与 Release 发布
 ├── docker-compose.yml               中继 + 可选 Caddy(profile: tls)
 ├── deploy/Caddyfile
 ├── server/
@@ -271,5 +275,6 @@ ha-relay-demo/
 - 服务器：**21 个 Python 测试通过** —— 用户鉴权、未知设备不泄露、白名单、幂等/进行中冲突/TTL、离线/超时、设备重连替换、真实加载项代码 + 假 HA API 的端到端调用、心跳超时、明文 WS 拒绝、网页监控台路由/鉴权/状态统计/转义等。
 - 无头浏览器实测：中继 + 1 台模拟 HAOS 在线时，`http://127.0.0.1:18081/` 登录后显示 **总数 2、在线 1、离线 1**，设备卡展示心跳/时间/实体；截图已保存至 [docs/images/dashboard.png](docs/images/dashboard.png)。
 - Flutter：`flutter analyze` 无问题，**14 个测试通过**（包含新的一键示例灯组件行为测试）。
-- Android APK：由本机 Flutter 3.38.5 成功构建，复制为 Release 附件；`aapt2 dump badging` 确认包名 `com.harelay.ha_relay_app`、版本名 `1.1.0`、版本号 `2`、minSdk 24、targetSdk 36、`INTERNET` 权限；`apksigner verify` 通过。APK 的具体 SHA-256 和下载方式见 GitHub Release 页面。
-- 未在本机验证：GitHub Actions 完整跑通前不宣称镜像已发布（以 Actions 页最新结果为准）、真实 HAOS 安装/点击更新、真实 Android 设备、Docker 运行。
+- 加载项镜像：GitHub Actions run `52261822532` 全部成功（prepare、amd64、aarch64、multi-arch manifest）；从 GHCR **匿名**拉取 `ghcr.io/thedongcc/ha-relay-bridge:0.2.0` manifest 返回 HTTP 200，包含 `linux/amd64` 和 `linux/arm64`。
+- Android APK：GitHub Actions run `52262554455` 全部成功（Flutter 3.38.5、Temurin Java 17），已发布到 [Release app-v1.1.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.1.0)；下载后的 APK 与 Release 附件 SHA-256 一致：`4d18e2b876877ad17773554d2a84dd038468b869894053a116cf16226f76dfb9`。`aapt2 dump badging` 确认包名 `com.harelay.ha_relay_app`、版本名 `1.1.0`、版本号 `2`、targetSdk 36、`INTERNET` 权限；`apksigner verify` 通过（Android Debug 证书）。
+- 尚未真实验收：真实 HAOS 添加仓库后安装及点击“更新”、真实 Android 设备页面、Docker/Caddy 实跑和公网 TLS。
