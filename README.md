@@ -345,6 +345,7 @@ ha-relay-demo/
 以下为本机实际运行结果（最终复测见提交记录）：
 
 - 服务器：**21 个 Python 测试通过** —— 用户鉴权、未知设备不泄露、白名单、幂等/进行中冲突/TTL、离线/超时、设备重连替换、真实加载项代码 + 假 HA API 的端到端调用、心跳超时、明文 WS 拒绝、网页监控台路由/鉴权/状态统计/转义等。
+- 服务器镜像：GitHub Actions run [`52268133984`](https://github.com/thedongcc/ha-relay/actions/runs/52268133984) 全绿 —— Python 3.12 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:1.0.0` / `:latest`、在 Actions runner 上真实启动容器并做 `/healthz` 与管理员总览冒烟测试（`version: 1.0.0`、`total_devices: 2`）。从 GHCR **匿名**拉取两个 tag 均返回 HTTP 200（OCI manifest digest `sha256:ce8b4e58bbb21be50ac74b0dd47e6d43d0ae7d0691936ab343ac7ff0d372cec0`，10 层）。
 - 服务器部署脚本：在本地用模拟 `docker` 命令验证了 `setup-server.sh`（含 `--no-start`）生成配置、校验实体、随机令牌、权限和后续更新调用；两个脚本均通过 `bash -n` 语法检查，`update-server.sh` 的拉取/启动/健康检查路径由模拟环境验证。真实 Docker 拉取与更新待你的服务器现场验收。
 - 无头浏览器实测：中继 + 1 台模拟 HAOS 在线时，`http://127.0.0.1:18081/` 登录后显示 **总数 2、在线 1、离线 1**，设备卡展示心跳/时间/实体；截图已保存至 [docs/images/dashboard.png](docs/images/dashboard.png)。
 - Flutter：`flutter analyze` 无问题，**14 个测试通过**（包含新的一键示例灯组件行为测试）。

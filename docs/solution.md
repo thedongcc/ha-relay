@@ -151,7 +151,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - 服务器只读网页监控台：设备总数/在线/离线、设备在线状态和心跳；管理员令牌保护。
 - App 的一键示例灯按钮与实体/设备列表；本地模拟器、21 个 Python 测试、14 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
 - Docker/Compose/Caddy 部署脚本和使用说明：GHCR 服务器镜像流水线、Ubuntu 24.04 首次配置脚本、一条命令更新与失败回滚。
-- 远端验证：加载项 Actions 流水线（run `52261822532`）全绿并发布 `0.2.0` 多架构镜像；Android Actions 流水线（run `52262554455`）全绿并发布 `app-v1.1.0` Release 附件。
+- 远端验证：加载项 Actions 流水线（run `52261822532`）全绿并发布 `0.2.0` 多架构镜像；Android Actions 流水线（run `52262554455`）全绿并发布 `app-v1.1.0` Release 附件；服务器 Actions 流水线（run `52268133984`）全绿，发布 `ghcr.io/thedongcc/ha-relay:1.0.0` 与 `:latest`，并在 runner 上真实启动容器通过健康检查和管理员总览冒烟，两个 tag 均可匿名从 GHCR 拉取。
 
 **退出条件**：本机全流程可跑通，相关自动化测试通过，文档能指导另一人本地启动。  
 **未完成项**：真实 HAOS 通过 GitHub 仓库安装及点击更新验收、真实 Android 真机验收、Ubuntu 24.04 服务器上的完整 Compose/Caddy/公网 TLS 验收；这些需要在真实环境执行（服务器镜像容器冒烟由 GitHub Actions 完成）。
