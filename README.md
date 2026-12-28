@@ -27,7 +27,7 @@
 | 加载项自动构建 | [.github/workflows/build-addon.yml](.github/workflows/build-addon.yml) | 推送改动后由 GitHub Actions 构建 amd64/aarch64 镜像，推送到 `ghcr.io/thedongcc/ha-relay-bridge` 并发布多架构 manifest |
 | 服务器镜像自动构建 | [.github/workflows/build-server.yml](.github/workflows/build-server.yml) | 自动跑 21 个 Python 测试，构建并冒烟测试中继容器，推送 `ghcr.io/thedongcc/ha-relay:版本号` 与 `:latest` 到 GHCR |
 | Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并发布到 GitHub Release（`app-v1.1.0`） |
-| 服务器部署 | [docker-compose.yml](docker-compose.yml)、[scripts/setup-server.sh](scripts/setup-server.sh)、[scripts/update-server.sh](scripts/update-server.sh) | 服务器只拉 GHCR 镜像不本地编译；Caddy 自动 HTTPS/WSS；首次生成强随机令牌；一条命令更新，健康检查失败自动回滚镜像 |
+| 服务器部署 | [docker-compose.yml](docker-compose.yml)、[scripts/setup-server.sh](scripts/setup-server.sh)、[scripts/update-server.sh](scripts/update-server.sh)、[scripts/reset-server.sh](scripts/reset-server.sh) | 服务器只拉 GHCR 镜像不本地编译；Caddy 自动 HTTPS/WSS；首次生成强随机令牌；一条命令更新，启动或健康检查失败自动回滚镜像；配置填错可一条命令清空重来 |
 | 模拟与测试 | [server/demo/](server/demo/)、[server/tests/](server/tests/)、[app/test/](app/test/) | 本地模拟 HAOS 设备；真实加载项代码 + 假 HA API 的端到端测试；Flutter 单元/组件测试 |
 
 ### 动作白名单
@@ -230,6 +230,8 @@ bash scripts/setup-server.sh
 
 **想一开始就接多台 HAOS**：先运行 `bash scripts/setup-server.sh --no-start`，编辑 `deploy/bootstrap.json`，按同样结构增加设备、用户、权限（每台设备用自己的随机 token，可用 `openssl rand -hex 32` 生成），再执行 `bash scripts/update-server.sh`。`bootstrap` 只在全新数据库首次启动时导入；当前网页是只读监控台，不支持在线添加设备。已有数据后要增删设备需维护 SQLite 或清空数据卷重新初始化。
 
+> **重要**：`deploy/bootstrap.json` 只在全新的 `relay_data` 卷上首次启动时导入。之后再修改它不会覆盖数据库里的旧用户、设备 token 或实体白名单；如果重新运行过 setup 但没清空数据卷，新生成的 HAOS token、App token、管理员 token 都不会生效。需要彻底重来时请按 [4.5 节](#45-配置填错或首次启动失败重新初始化) 操作。
+
 **不用脚本的手动方式**：
 
 ```bash
@@ -264,9 +266,44 @@ cd /opt/ha-relay && bash scripts/update-server.sh
 - **只镜像跟随最新构建**：`.env` 保持 `RELAY_IMAGE_TAG=latest`；要固定版本则改成例如 `RELAY_IMAGE_TAG=1.0.0`，改完重新运行更新脚本。同一个版本号再次推送会覆盖同名镜像 tag，正式发布请先提升版本号。
 - **只改 `.env`、`docker-compose.yml` 或 `deploy/Caddyfile`**：在服务器改 `.env` 后运行更新脚本；Compose/Caddy 改动提交到 GitHub 后，服务器先跑一次更新脚本拉配置，再启动即可（脚本中的 `git pull` 会带上配置）。
 - **没有自动更新的守护进程**（例如 Watchtower），什么时候更新由你执行命令决定；需要定时更新可自行加一条 cron 调用更新脚本。
-- **不要在有真实数据时运行 `docker compose down -v`**：它会删除 `relay_data`、`caddy_data`、`caddy_config` 卷。确实要重新初始化演示数据时，执行后重新编辑 bootstrap 并运行更新脚本。
+- **不要在有真实数据时运行 `docker compose down -v`**：它会删除 `relay_data`、`caddy_data`、`caddy_config` 卷。确实要重新初始化时请使用下一节的 reset 脚本（同样会清空数据，但会一并清理旧 `.env`、bootstrap 并重新引导配置）。
 
-### 4.5 环境变量一览
+### 4.5 配置填错或首次启动失败：重新初始化
+
+首次配置的典型故障：
+
+- `dependency failed to start: container ha-relay-relay-1 is unhealthy`：relay 没有通过启动或健康检查。先看日志定位原因；
+- 网页监控台提示管理员 token 错误、App 返回 401、HAOS 一直连不上：通常是重新配置后 token 与旧数据库不一致，或 HAOS 加载项仍在用上一次打印的值；
+- 改了 `deploy/bootstrap.json` 的实体白名单或 token，但没有任何变化：bootstrap 只导入空数据库，旧卷仍然存在。
+
+先在服务器保存诊断信息（可选，但排查时有用）：
+
+```bash
+cd /opt/ha-relay
+docker compose ps
+docker compose logs --tail=120 relay
+```
+
+如果确认是配置错误、且这是刚部署还没有真实业务数据，可以直接清空重来：
+
+```bash
+cd /opt/ha-relay
+git pull --ff-only
+bash scripts/reset-server.sh --yes
+```
+
+`reset-server.sh` 会：
+
+1. 停止并删除本项目的 relay/caddy 容器；
+2. 删除 `relay_data`（SQLite 用户、设备、权限）、`caddy_data`（证书）、`caddy_config` 卷；
+3. 删除 `.env` 与 `deploy/bootstrap.json`；
+4. 自动重新运行 `setup-server.sh`，请你重新输入域名与实体 ID，生成全新的三组 token 并启动。
+
+仓库源码不会被删除。`--yes` 只跳过“输入 RESET 确认删除”这一步，域名、实体仍会询问；若想先只生成配置，用 `bash scripts/reset-server.sh --yes --no-start`，编辑 `deploy/bootstrap.json` 后再执行 `bash scripts/update-server.sh`。
+
+重置后需要把 **新打印的** 设备 token 和实体列表重新填进 HAOS 加载项配置并重启，同时更新 App 与网页监控台的登录信息。如果已经有真实数据，请先备份 `relay_data` 卷，不要直接重置。
+
+### 4.6 环境变量一览
 
 `.env` 中由 Compose 读取的主要变量：
 
@@ -312,7 +349,8 @@ ha-relay-demo/
 │   └── bootstrap.example.json         真实用户/设备/权限种子模板
 ├── scripts/
 │   ├── setup-server.sh                服务器首次交互配置并启动
-│   └── update-server.sh               拉最新镜像、健康检查、失败回滚
+│   ├── update-server.sh               拉最新镜像、健康检查、失败回滚
+│   └── reset-server.sh                清空首次配置与数据卷后重新初始化
 ├── server/
 │   ├── relay/                       中继服务（含 dashboard.html）
 │   ├── Dockerfile                    服务器镜像（GitHub Actions 构建）
@@ -346,7 +384,7 @@ ha-relay-demo/
 
 - 服务器：**21 个 Python 测试通过** —— 用户鉴权、未知设备不泄露、白名单、幂等/进行中冲突/TTL、离线/超时、设备重连替换、真实加载项代码 + 假 HA API 的端到端调用、心跳超时、明文 WS 拒绝、网页监控台路由/鉴权/状态统计/转义等。
 - 服务器镜像：GitHub Actions run [`52268133984`](https://github.com/thedongcc/ha-relay/actions/runs/52268133984) 全绿 —— Python 3.12 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:1.0.0` / `:latest`、在 Actions runner 上真实启动容器并做 `/healthz` 与管理员总览冒烟测试（`version: 1.0.0`、`total_devices: 2`）。从 GHCR **匿名**拉取两个 tag 均返回 HTTP 200（OCI manifest digest `sha256:ce8b4e58bbb21be50ac74b0dd47e6d43d0ae7d0691936ab343ac7ff0d372cec0`，10 层）。
-- 服务器部署脚本：在本地用模拟 `docker` 命令验证了 `setup-server.sh`（含 `--no-start`）生成配置、校验实体、随机令牌、权限和后续更新调用；两个脚本均通过 `bash -n` 语法检查，`update-server.sh` 的拉取/启动/健康检查路径由模拟环境验证。真实 Docker 拉取与更新待你的服务器现场验收。
+- 服务器部署脚本：在本地用模拟 `docker` 命令验证了 `setup-server.sh`（含 `--no-start`）生成配置、校验实体、随机令牌、权限和后续更新调用；三个脚本均通过 `bash -n` 语法检查。`update-server.sh` 覆盖了正常更新、`compose up` 直接失败时打印日志并回滚、健康检查超时回滚等路径；`reset-server.sh` 验证了带 `--yes`/`--no-start` 的清理、参数校验与重新配置流程。真实 Docker 拉取与更新由用户服务器现场验收中，首次发现的 `compose up` 提前退出问题已通过上述修复覆盖。
 - 无头浏览器实测：中继 + 1 台模拟 HAOS 在线时，`http://127.0.0.1:18081/` 登录后显示 **总数 2、在线 1、离线 1**，设备卡展示心跳/时间/实体；截图已保存至 [docs/images/dashboard.png](docs/images/dashboard.png)。
 - Flutter：`flutter analyze` 无问题，**14 个测试通过**（包含新的一键示例灯组件行为测试）。
 - 加载项镜像：GitHub Actions run `52261822532` 全部成功（prepare、amd64、aarch64、multi-arch manifest）；从 GHCR **匿名**拉取 `ghcr.io/thedongcc/ha-relay-bridge:0.2.0` manifest 返回 HTTP 200，包含 `linux/amd64` 和 `linux/arm64`。

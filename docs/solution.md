@@ -117,7 +117,8 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 
 - 正式部署：Ubuntu 24.04 + Docker，代码在 `/opt/ha-relay`。`bash scripts/setup-server.sh` 首次交互生成 `600` 权限的 `.env` 与 `deploy/bootstrap.json`（管理员、用户、设备三个独立强随机 token），再调用 `bash scripts/update-server.sh` 拉镜像并启动。`--no-start` 允许首次启动前先补好多设备种子。
 - 服务器不编译：`docker-compose.yml` 的 relay 只有 `image: ghcr.io/thedongcc/ha-relay:<tag>`；Caddy（profile `tls`）自动申请/续期证书，把 HTTPS 与 WSS 反代到 `relay:8080`。域名 A/AAAA 指向服务器，云安全组/UFW 放行 80/tcp、443/tcp、443/udp。SQLite 放命名卷 `relay_data`，证书放 Caddy 命名卷。
-- 更新：修改服务器代码并提升 `server/relay/__init__.py` 的 `__version__` → 推 `main` → 等 GitHub Actions **Build relay server** 成功 → 服务器执行 `bash scripts/update-server.sh`。脚本做 `git pull --ff-only`、记录旧镜像为 rollback、`docker compose pull`、`up -d`、最多 45 秒容器内健康检查；失败时打印日志并切回旧镜像。`.env` 可用 `RELAY_IMAGE_TAG` 固定版本。没有 Watchtower 之类常驻自动更新器，更新时机由用户命令决定。
+- 更新：修改服务器代码并提升 `server/relay/__init__.py` 的 `__version__` → 推 `main` → 等 GitHub Actions **Build relay server** 成功 → 服务器执行 `bash scripts/update-server.sh`。脚本做 `git pull --ff-only`、记录旧镜像为 rollback、`docker compose pull`、`up -d`、最多 45 秒容器内健康检查；`up` 本身失败（例如 relay unhealthy 导致 Caddy 依赖不满足）或后续健康检查超时都会打印 relay 日志并切回旧镜像。`.env` 可用 `RELAY_IMAGE_TAG` 固定版本。没有 Watchtower 之类常驻自动更新器，更新时机由用户命令决定。
+- 配置错误重置：`bash scripts/reset-server.sh [--yes] [--no-start]` 清理 relay/caddy 容器、`relay_data`、`caddy_data`、`caddy_config` 三个卷以及生成的 `.env`、`deploy/bootstrap.json`，随后重新运行 setup；不清除 git 源码。适用于首次配置错误或只有演示数据的阶段，有真实数据前必须先备份。
 - 本地/演示：保留 Python 直接启动和模拟器；Compose 仍可清空 `COMPOSE_PROFILES` 并指定 `RELAY_BOOTSTRAP_HOST_FILE=./server/demo/bootstrap.json` 走 `127.0.0.1`。演示库与生产配置分离，`.env` 和 `deploy/bootstrap.json` 均不进 git。
 - 单机起步足够容纳几十到数千台长连接（取决于机器规格与消息量），但本 Demo 未做容量压测；内存表/单进程限制了高可用与水平扩展。
 
@@ -139,7 +140,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 
 - `.github/workflows/build-server.yml` 在 `server/**` 或流水线自身变化并推送到 `main` 时运行：`test`（Python 3.12、21 个单元/集成测试）→ `image`（构建 `ghcr.io/thedongcc/ha-relay:<版本号>` 与 `:latest`，启动真实容器，对 `/healthz` 与管理员总览做冒烟测试后推送）。
 - 服务器只用 `git pull --ff-only` 获取部署代码/文档/脚本，容器镜像由 `docker compose pull` 从 GHCR 获取；无服务器本地构建步骤。
-- 首次交互与日常更新分离：`setup-server.sh` 只负责生成配置并打印三端参数（可重复运行会被拒绝，避免覆盖 token）；`update-server.sh` 幂等执行更新、健康检查、失败回滚。
+- 首次交互与日常更新分离：`setup-server.sh` 只负责生成配置并打印三端参数（可重复运行会被拒绝，避免覆盖 token）；`update-server.sh` 幂等执行更新、健康检查、失败回滚；`reset-server.sh` 用于清空错误配置并重新引导。
 - 限制：bootstrap 仅对全新数据库生效，网页监控台当前只读，不能在线增删设备/用户/权限；多设备应在首次启动前配置好，后续变更需操作 SQLite 或重新初始化 Demo 数据。`--no-start` 为首次多设备配置提供入口。
 
 ## 4. 实施路线

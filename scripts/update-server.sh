@@ -29,7 +29,53 @@ echo "== 2/3 从 GHCR 拉取最新的中继镜像 =="
 docker compose pull
 
 echo "== 3/3 启动或更新容器并等待健康检查 =="
-docker compose up -d --remove-orphans
+
+wait_for_healthy() {
+  local attempts="$1"
+  local _
+  for ((_ = 0; _ < attempts; _++)); do
+    if docker compose exec -T relay python -c \
+      "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read()" \
+      >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+show_failure() {
+  echo "relay 没有通过启动或健康检查。" >&2
+  docker compose ps >&2 || true
+  docker compose logs --tail=100 relay >&2 || true
+}
+
+rollback() {
+  if [[ -z "$PREVIOUS_ID" ]]; then
+    return 1
+  fi
+  echo "尝试回滚到更新前的镜像（数据卷和配置不变）..." >&2
+  if RELAY_IMAGE_TAG=rollback docker compose up -d --remove-orphans && wait_for_healthy 20; then
+    docker compose ps || true
+    return 0
+  fi
+  echo "回滚后的容器仍未恢复健康。" >&2
+  docker compose ps >&2 || true
+  return 1
+}
+
+# Compose may return non-zero directly from `up` when relay is unhealthy (for
+# example because a newly generated bootstrap file is malformed). Do not let
+# `set -e` skip logging and rollback in that case.
+if ! docker compose up -d --remove-orphans; then
+  show_failure
+  if rollback; then
+    echo "已回滚，旧版本已恢复运行。请保留上面的日志并检查本次更新。" >&2
+    exit 1
+  fi
+  echo "启动失败且没有可用的回滚镜像。若是首次配置错误，请修正配置，或运行 bash scripts/reset-server.sh 清空演示数据后重新初始化。" >&2
+  exit 1
+fi
 
 healthy=0
 for _ in $(seq 1 45); do
@@ -51,19 +97,14 @@ if [[ "$healthy" == "1" ]]; then
 fi
 
 echo "新容器在 45 秒内没有通过健康检查。" >&2
-docker compose logs --tail=80 relay >&2 || true
-if [[ -n "$PREVIOUS_ID" ]]; then
-  echo "尝试回滚到更新前的镜像（数据卷和配置不变）..." >&2
-  RELAY_IMAGE_TAG=rollback docker compose up -d --no-deps relay
-  for _ in $(seq 1 20); do
-    if docker compose exec -T relay python -c \
-      "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read()" \
-      >/dev/null 2>&1; then
-      echo "已回滚，旧版本已恢复运行。请保留上面的日志并检查更新。" >&2
-      exit 1
-    fi
-    sleep 1
-  done
+show_failure
+if rollback; then
+  echo "已回滚，旧版本已恢复运行。请保留上面的日志并检查更新。" >&2
+  exit 1
 fi
-echo "更新失败，服务未通过健康检查。请运行 docker compose ps 和 docker compose logs relay 排查。" >&2
+if [[ -z "$PREVIOUS_ID" ]]; then
+  echo "本次没有可回滚的旧镜像。若是首次配置错误，请修正配置，或运行 bash scripts/reset-server.sh 清空演示数据后重新初始化。" >&2
+else
+  echo "更新失败，回滚后仍未恢复。请运行 docker compose ps 和 docker compose logs relay 排查。" >&2
+fi
 exit 1
