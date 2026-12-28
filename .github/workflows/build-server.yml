@@ -1,0 +1,112 @@
+name: Build HA Relay Server
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "server/**"
+      - ".github/workflows/build-server.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    name: Test relay server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install server dependencies
+        working-directory: server
+        run: python -m pip install -r requirements.txt
+
+      - name: Run server, bridge and dashboard tests
+        working-directory: server
+        run: python -m unittest discover -s tests -v
+
+  image:
+    name: Publish relay server image
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the relay server image
+        run: |
+          set -euo pipefail
+          VERSION="$(PYTHONPATH=server python3 -c 'from relay import __version__; print(__version__)')"
+          test -n "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building ghcr.io/thedongcc/ha-relay:$VERSION and :latest"
+          docker build \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "ghcr.io/thedongcc/ha-relay:$VERSION" \
+            -t "ghcr.io/thedongcc/ha-relay:latest" \
+            ./server
+          docker push "ghcr.io/thedongcc/ha-relay:$VERSION"
+          docker push "ghcr.io/thedongcc/ha-relay:latest"
+
+      - name: Smoke test the built container
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/thedongcc/ha-relay:$VERSION"
+          docker run -d --name ha-relay-smoke \
+            -p 127.0.0.1:18080:8080 \
+            -e RELAY_ADMIN_TOKEN=smoke-dashboard-token \
+            -e RELAY_BOOTSTRAP_FILE=/bootstrap.json \
+            -v "$PWD/server/demo/bootstrap.json:/bootstrap.json:ro" \
+            "$IMAGE"
+          cleanup() { docker rm -f ha-relay-smoke >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for attempt in $(seq 1 20); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18080/healthz > /tmp/ha-relay-health.json; then
+              break
+            fi
+            sleep 1
+          done
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          with open('/tmp/ha-relay-health.json', encoding='utf-8') as handle:
+              health = json.load(handle)
+          assert health['ok'] is True, health
+          assert health['version'] == os.environ['VERSION'], health
+          request = urllib.request.Request(
+              'http://127.0.0.1:18080/api/v1/admin/overview',
+              headers={'Authorization': 'Bearer smoke-dashboard-token'},
+          )
+          with urllib.request.urlopen(request, timeout=5) as response:
+              overview = json.load(response)
+          assert overview['summary']['total_devices'] == 2, overview
+          print('Container health OK:', health)
+          print('Dashboard overview OK:', overview['summary'])
+          PY
+          docker logs ha-relay-smoke

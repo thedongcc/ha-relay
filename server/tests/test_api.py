@@ -7,6 +7,7 @@ import unittest
 
 from aiohttp import WSMsgType
 
+from relay import __version__
 from support import (
     DEFAULT_ENTITIES,
     DEMO_USER_TOKEN,
@@ -44,6 +45,7 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         status, data, _ = await self.http("GET", "/healthz", token=None)
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
+        self.assertEqual(data["version"], __version__)
         self.assertEqual(data["protocol"], 1)
 
         status, data, response = await self.http(

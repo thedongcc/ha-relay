@@ -34,7 +34,7 @@
 | 服务器网页显示在线设备 | 已实现只读监控台；21 个服务器测试通过；中继 + 模拟设备用无头浏览器实测显示总数 2、在线 1、离线 1，截图在 [docs/images/dashboard.png](images/dashboard.png) |
 | Android 可运行、可一键开关灯 | Flutter 静态检查、14 个测试通过；构建了 `1.1.0+2` debug APK；真机/模拟器中的页面操作待现场验收 |
 | HAOS 可直接从 GitHub 安装/更新 | 已提供根级加载项、仓库清单、版本化 `config.yaml` 和 GitHub Actions 镜像构建；真实 HAOS 安装与更新按钮待现场验收 |
-| 服务器可上云 | 已提供 Dockerfile/Compose/Caddy 配置；当前机器无 Docker，容器和公网 TLS 尚未实机验证 |
+| 服务器可上云 | GitHub Actions 自动测试、构建并推送 GHCR 服务器镜像；Ubuntu 24.04 首次配置脚本、一条命令更新与失败回滚；真实服务器 Compose/Caddy/TLS 待现场验收 |
 
 ### 2.3 第一版明确不做
 
@@ -115,8 +115,10 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 
 ### 3.5 部署
 
-- 本地/演示：Compose 只把 `127.0.0.1:8080` 映射到中继；SQLite 放命名卷；demo bootstrap 只读挂载；设置 `RELAY_ADMIN_TOKEN` 后从 `/` 打开只读监控台。
-- 公网：`docker compose --profile tls up -d --build` 启动 Caddy，由它自动申请证书并把 HTTPS 与 WSS 都反代到 `relay:8080`。域名 A/AAAA 记录指向服务器，放行 80/443；切到真实域名、强随机管理员 token 与实际设备/用户 token 后再开放。
+- 正式部署：Ubuntu 24.04 + Docker，代码在 `/opt/ha-relay`。`bash scripts/setup-server.sh` 首次交互生成 `600` 权限的 `.env` 与 `deploy/bootstrap.json`（管理员、用户、设备三个独立强随机 token），再调用 `bash scripts/update-server.sh` 拉镜像并启动。`--no-start` 允许首次启动前先补好多设备种子。
+- 服务器不编译：`docker-compose.yml` 的 relay 只有 `image: ghcr.io/thedongcc/ha-relay:<tag>`；Caddy（profile `tls`）自动申请/续期证书，把 HTTPS 与 WSS 反代到 `relay:8080`。域名 A/AAAA 指向服务器，云安全组/UFW 放行 80/tcp、443/tcp、443/udp。SQLite 放命名卷 `relay_data`，证书放 Caddy 命名卷。
+- 更新：修改服务器代码并提升 `server/relay/__init__.py` 的 `__version__` → 推 `main` → 等 GitHub Actions **Build relay server** 成功 → 服务器执行 `bash scripts/update-server.sh`。脚本做 `git pull --ff-only`、记录旧镜像为 rollback、`docker compose pull`、`up -d`、最多 45 秒容器内健康检查；失败时打印日志并切回旧镜像。`.env` 可用 `RELAY_IMAGE_TAG` 固定版本。没有 Watchtower 之类常驻自动更新器，更新时机由用户命令决定。
+- 本地/演示：保留 Python 直接启动和模拟器；Compose 仍可清空 `COMPOSE_PROFILES` 并指定 `RELAY_BOOTSTRAP_HOST_FILE=./server/demo/bootstrap.json` 走 `127.0.0.1`。演示库与生产配置分离，`.env` 和 `deploy/bootstrap.json` 均不进 git。
 - 单机起步足够容纳几十到数千台长连接（取决于机器规格与消息量），但本 Demo 未做容量压测；内存表/单进程限制了高可用与水平扩展。
 
 ### 3.6 网页监控台
@@ -133,6 +135,13 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - 一次更新的发布流程：改代码、提升 `config.yaml` 的 `version`、推送 `main`、等待 Actions 成功。HAOS 里刷新加载项商店即可看到“更新”，Supervisor 拉取同版本镜像并保留配置。
 - 已验证：GitHub Actions 成功构建 amd64/aarch64 镜像并发布多架构 manifest，匿名从 GHCR 拉取 `0.2.0` 返回 HTTP 200。待现场确认：仓库首次被 HAOS 添加、Supervisor 的“更新”按钮确实出现。CI 成功不等于真实 HAOS 安装已经验收。
 
+### 3.8 服务器镜像分发与服务器更新
+
+- `.github/workflows/build-server.yml` 在 `server/**` 或流水线自身变化并推送到 `main` 时运行：`test`（Python 3.12、21 个单元/集成测试）→ `image`（构建 `ghcr.io/thedongcc/ha-relay:<版本号>` 与 `:latest`，启动真实容器，对 `/healthz` 与管理员总览做冒烟测试后推送）。
+- 服务器只用 `git pull --ff-only` 获取部署代码/文档/脚本，容器镜像由 `docker compose pull` 从 GHCR 获取；无服务器本地构建步骤。
+- 首次交互与日常更新分离：`setup-server.sh` 只负责生成配置并打印三端参数（可重复运行会被拒绝，避免覆盖 token）；`update-server.sh` 幂等执行更新、健康检查、失败回滚。
+- 限制：bootstrap 仅对全新数据库生效，网页监控台当前只读，不能在线增删设备/用户/权限；多设备应在首次启动前配置好，后续变更需操作 SQLite 或重新初始化 Demo 数据。`--no-start` 为首次多设备配置提供入口。
+
 ## 4. 实施路线
 
 ### 阶段 0：可运行 Demo（已交付，本轮加入分发、监控台与一键示例）
@@ -141,18 +150,18 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - 协议 v1：鉴权、用户-设备权限、实体/动作白名单、请求关联、短时幂等、超时、离线、设备重连替换、心跳。
 - 服务器只读网页监控台：设备总数/在线/离线、设备在线状态和心跳；管理员令牌保护。
 - App 的一键示例灯按钮与实体/设备列表；本地模拟器、21 个 Python 测试、14 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
-- Docker/Compose/Caddy 部署脚本和使用说明。
+- Docker/Compose/Caddy 部署脚本和使用说明：GHCR 服务器镜像流水线、Ubuntu 24.04 首次配置脚本、一条命令更新与失败回滚。
 - 远端验证：加载项 Actions 流水线（run `52261822532`）全绿并发布 `0.2.0` 多架构镜像；Android Actions 流水线（run `52262554455`）全绿并发布 `app-v1.1.0` Release 附件。
 
 **退出条件**：本机全流程可跑通，相关自动化测试通过，文档能指导另一人本地启动。  
-**未完成项**：真实 HAOS 通过 GitHub 仓库安装及点击更新验收、真实 Android 真机验收、公网域名 TLS 验收、Docker 实跑；这些需要真实环境。
+**未完成项**：真实 HAOS 通过 GitHub 仓库安装及点击更新验收、真实 Android 真机验收、Ubuntu 24.04 服务器上的完整 Compose/Caddy/公网 TLS 验收；这些需要在真实环境执行（服务器镜像容器冒烟由 GitHub Actions 完成）。
 
 ### 阶段 1：小范围试点（建议下一步）
 
-1. 在一台测试 HAOS 的加载项商店添加 `https://github.com/thedongcc/ha-relay`，安装 HA Relay Bridge；把实体 ID/白名单换成真实值，启动后确认日志连接成功。做一次版本 bump，验证 Actions 完成后加载项详情页出现“更新”并可点击升级且配置保留。
-2. 用真实 App 的“快捷示例 · 一键开关灯”与实体列表走通开/关灯、读状态。
-3. 用真实域名起 Compose+Caddy，确认 App 用 `https://`、加载项用 `wss://`、监控台用 `https://你的域名/`，证书自动续期正常。
-4. 停用所有 demo 用户/设备/token，换成强随机 token（建议服务端后续只存哈希），为 `RELAY_ADMIN_TOKEN` 设置独立强随机值，按真实用户分配设备。
+1. 在 Ubuntu 24.04 服务器按 README 第 4 节运行 `bash scripts/setup-server.sh`；把脚本打印的真实 `wss://`、设备 token、实体白名单填进已安装的 HA Relay Bridge 并重启，确认连接成功。
+2. 用真实 App 登录 `https://你的域名`（用户 token 由脚本生成），打开监控台确认设备在线，再点“快捷示例 · 一键开关灯”走通开/关灯与读状态。
+3. 做一次服务器版本 bump 并推送，确认 **Build relay server** 成功、GHCR 新 tag 可拉取；在服务器运行 `bash scripts/update-server.sh`，确认 `healthz` 的 `version` 更新且 SQLite 数据保留。做一次加载项版本 bump，验证 HAOS 加载项详情页出现“更新”并可点击升级且配置保留。
+4. 确认所有 demo 用户/设备/token 已停用，只用脚本生成的强随机 token（建议服务端后续只存哈希）；管理员 token 与 App token 保持独立，按真实用户分配设备。
 5. 补基本运维：日志落盘/轮转、SQLite 备份与恢复演练、告警、只开 80/443 的安全组、容器自动重启验证。
 6. 在真机和不同网络（Wi-Fi/移动数据）测试重试与离线提示；记录延迟和失败率并做小规模并发/长时间在线测试。
 

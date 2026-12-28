@@ -12,6 +12,7 @@ from typing import Any
 
 from aiohttp import WSMsgType, web
 
+from . import __version__
 from .config import Settings
 from .errors import ApiError
 from .gateway import CommandGateway
@@ -137,7 +138,12 @@ async def _read_json(request: web.Request) -> Any:
 # ------------------------------------------------------------------ REST API
 async def health(_: web.Request) -> web.Response:
     return web.json_response(
-        {"ok": True, "service": "ha-relay-demo", "protocol": PROTOCOL_VERSION}
+        {
+            "ok": True,
+            "service": "ha-relay-demo",
+            "version": __version__,
+            "protocol": PROTOCOL_VERSION,
+        }
     )
 
 

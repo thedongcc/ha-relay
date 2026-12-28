@@ -17,6 +17,7 @@ app/android/app/release/
 
 # Local configuration and editors
 .env
+deploy/bootstrap.json
 .idea/
 .vscode/
 *.iml

@@ -2,12 +2,14 @@
 
 [![Build add-on](https://github.com/thedongcc/ha-relay/actions/workflows/build-addon.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-addon.yml)
 [![Build Android demo APK](https://github.com/thedongcc/ha-relay/actions/workflows/build-app.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-app.yml)
+[![Build relay server](https://github.com/thedongcc/ha-relay/actions/workflows/build-server.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-server.yml)
 
 让多个 HAOS 设备通过加载项主动连接一台中继服务器；Android App 带用户 token 和 `device_id` 发请求，中继只转发白名单内的开关灯/开关动作。HAOS 不需要公网 IP，也不用在路由器上开端口。
 
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`（Debug 签名，仅用于演示）。
+- **Ubuntu/Docker 服务器部署**：见 [第 4 节](#4-在-ubuntu-2404-服务器上部署ghcr-镜像--caddy-自动-https)；首次运行一个交互脚本，之后更新也只需一条命令。
 - **方案说明**：[docs/solution.md](docs/solution.md)
 
 ![HA Relay 服务器网页监控台：2 台设备，1 台在线，1 台离线](docs/images/dashboard.png)
@@ -23,8 +25,9 @@
 | HAOS 加载项 | [ha_relay_bridge/](ha_relay_bridge/) | 仓库根级加载项；读取 HA 配置；WSS 长连接；心跳；并发请求；指数退避重连；调用 Supervisor 注入的本机 HA API |
 | Android App | [app/](app/) | Flutter；连接页、设备/实体状态、**“快捷示例 · 一键开关灯”按钮**、实体开关、刷新、加载/离线/错误/重试状态 |
 | 加载项自动构建 | [.github/workflows/build-addon.yml](.github/workflows/build-addon.yml) | 推送改动后由 GitHub Actions 构建 amd64/aarch64 镜像，推送到 `ghcr.io/thedongcc/ha-relay-bridge` 并发布多架构 manifest |
+| 服务器镜像自动构建 | [.github/workflows/build-server.yml](.github/workflows/build-server.yml) | 自动跑 21 个 Python 测试，构建并冒烟测试中继容器，推送 `ghcr.io/thedongcc/ha-relay:版本号` 与 `:latest` 到 GHCR |
 | Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并发布到 GitHub Release（`app-v1.1.0`） |
-| 部署示例 | [docker-compose.yml](docker-compose.yml)、[deploy/Caddyfile](deploy/Caddyfile)、[.env.example](.env.example) | 中继 + 可选 Caddy 自动 HTTPS；本地只监听 `127.0.0.1`；SQLite 放命名卷 |
+| 服务器部署 | [docker-compose.yml](docker-compose.yml)、[scripts/setup-server.sh](scripts/setup-server.sh)、[scripts/update-server.sh](scripts/update-server.sh) | 服务器只拉 GHCR 镜像不本地编译；Caddy 自动 HTTPS/WSS；首次生成强随机令牌；一条命令更新，健康检查失败自动回滚镜像 |
 | 模拟与测试 | [server/demo/](server/demo/)、[server/tests/](server/tests/)、[app/test/](app/test/) | 本地模拟 HAOS 设备；真实加载项代码 + 假 HA API 的端到端测试；Flutter 单元/组件测试 |
 
 ### 动作白名单
@@ -64,10 +67,12 @@
 3. 关闭弹窗并刷新加载项商店，应看到 **HA Relay Bridge**（版本 `0.2.0`）。进入详情页点击 **安装**。
 4. 打开该加载项的 **配置**：
    - `relay_url`：`wss://你的中继域名/ws/bridge`
-   - `device_id`：这台 HAOS 在中继数据库中的 ID，例如 `ha_demo_001`
+   - `device_id`：这台 HAOS 在中继数据库中的 ID。按第 4 节脚本部署时填 `ha_home_001`；本地演示用 `ha_demo_001`
    - `device_token`：该设备独立的 token（不是 App 的用户 token）
-   - `allowed_entities`：例如 `light.demo_kitchen`、`switch.demo_plug`；真实环境填你自己的实体 ID
+   - `allowed_entities`：按第 4 节脚本输出填写，例如你家的 `light.xxx`、`switch.xxx`；本地演示才用 `light.demo_kitchen`
 5. 保存并 **启动**。成功时日志出现 `connected to relay device_id=...`。
+
+> 用第 4 节部署正式服务器时，`relay_url`、`device_id`、`device_token`、`allowed_entities` 都以 `setup-server.sh` 最后一次打印的值为准，不要填 demo 值。修改配置后保存并重启加载项。
 
 安装时 Supervisor 会从 GHCR 拉取 `ghcr.io/thedongcc/ha-relay-bridge`。`homeassistant_api: true` 让 Supervisor 注入 `SUPERVISOR_TOKEN`；加载项只调用 `http://supervisor/core/api`，不把长期 HA token 放进 App 或中继。
 
@@ -156,7 +161,7 @@ python demo/sim_ha.py --device-id ha_demo_002 --device-token demo-device-token-0
   - USB 真机可先执行 `adb reverse tcp:8080 tcp:8080`，再填 `http://127.0.0.1:8080`
   - 局域网真机：填服务器的局域网 IP，例如 `http://192.168.1.10:8080`，并保证电脑防火墙放行 8080
   - 用户 token：`demo-user-token-2026`
-- 连接成功后，首页顶部有 **“快捷示例 · 一键开关灯”** 卡片。点击按钮，App 会向当前设备的示例实体发送 `light.turn_on` 或 `light.turn_off`，并刷新实体状态。默认示例实体是演示数据里的 `light.demo_kitchen`；如果当前账号看不到它，App 会提示使用下方对应的灯卡片。
+- 连接成功后，首页顶部有 **“快捷示例 · 一键开关灯”** 卡片。点击按钮，App 会向允许列表中第一盏在线设备的灯发送 `light.turn_on` 或 `light.turn_off`，并刷新实体状态。演示数据里是 `light.demo_kitchen`；正式部署时会自动用你自己白名单里的第一盏 `light.*`。
 - 下方设备列表中的实体卡片也支持开关灯/开关和刷新状态。App 不会把用户 token 持久化到磁盘，重启后需要重新输入。
 
 从源码运行/构建：
@@ -181,47 +186,106 @@ cd server && python -m unittest discover -s tests -v
 cd app && flutter analyze && flutter test
 ```
 
-## 4. 用 Docker Compose 部署中继
+## 4. 在 Ubuntu 24.04 服务器上部署（GHCR 镜像 + Caddy 自动 HTTPS）
 
-### 4.1 本地/演示（只绑定 `127.0.0.1`）
+服务器只运行两个容器：**relay**（拉取 GitHub Actions 构建并推送到 GHCR 的镜像；不在服务器上编译）和 **Caddy**（自动申请/续期 HTTPS 证书，同时代理 HTTPS 与 WSS）。SQLite 与证书放在 Docker 命名卷里，更新不丢数据。
+
+### 4.1 前置条件
+
+- Ubuntu 24.04，已经有 Docker Engine 与 Compose v2，以及 `git`、`curl`、`openssl`、`python3`。
+- 把一个域名（例如 `relay.example.com`）的 **A/AAAA** 记录指向服务器公网 IP；云安全组放行 `80/tcp`、`443/tcp`、`443/udp`。若启用了 UFW，执行：
+
+```bash
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 443/udp
+```
+
+### 4.2 首次部署：一个交互脚本
+
+```bash
+sudo mkdir -p /opt/ha-relay
+sudo chown "$USER":"$USER" /opt/ha-relay
+git clone https://github.com/thedongcc/ha-relay.git /opt/ha-relay
+cd /opt/ha-relay
+bash scripts/setup-server.sh
+```
+
+脚本会：
+
+1. 询问域名和要允许控制的实体 ID（例如 `light.ke_ting_deng, switch.cha_zuo`），去重并校验；
+2. 用 `openssl rand -hex 32` 生成管理员、App 用户、HAOS 设备三个独立 token；
+3. 以 `600` 权限写入 `.env` 与 `deploy/bootstrap.json`（两者都已加入 `.gitignore`，不会提交到 GitHub）；
+4. 拉取镜像、启动 relay + Caddy、做健康检查。
+
+按脚本最后打印的值填写（**不要继续使用 demo token**）：
+
+| 位置 | 填写内容 |
+|---|---|
+| HAOS → 已安装的 HA Relay Bridge → 配置 | `relay_url: wss://你的域名/ws/bridge`，`device_id: ha_home_001`，`device_token` 用脚本输出，`allowed_entities` 逐个添加脚本列出的实体 |
+| Flutter App 登录页 | 服务器地址 `https://你的域名`，用户 token 用脚本输出 |
+| 浏览器监控台 | 打开 `https://你的域名/`，输入管理员 token |
+
+保存加载项配置后重启加载项，日志应出现 `connected to relay`。镜像首次构建或服务器拉取较慢时，等 GitHub Actions 的 **Build relay server** 变绿后，在服务器 `cd /opt/ha-relay && bash scripts/update-server.sh` 即可重试。
+
+**想一开始就接多台 HAOS**：先运行 `bash scripts/setup-server.sh --no-start`，编辑 `deploy/bootstrap.json`，按同样结构增加设备、用户、权限（每台设备用自己的随机 token，可用 `openssl rand -hex 32` 生成），再执行 `bash scripts/update-server.sh`。`bootstrap` 只在全新数据库首次启动时导入；当前网页是只读监控台，不支持在线添加设备。已有数据后要增删设备需维护 SQLite 或清空数据卷重新初始化。
+
+**不用脚本的手动方式**：
 
 ```bash
 cp .env.example .env
-# 编辑 .env，设置 RELAY_DOMAIN 和足够长的 RELAY_ADMIN_TOKEN
-docker compose up -d --build
-curl http://127.0.0.1:8080/healthz
+cp deploy/bootstrap.example.json deploy/bootstrap.json
+chmod 600 .env deploy/bootstrap.json
+# 编辑 .env：域名、RELAY_ADMIN_TOKEN
+# 编辑 deploy/bootstrap.json：用户/设备 token 与实体白名单
+bash scripts/update-server.sh
 ```
 
-- Compose 把 `server/demo/bootstrap.json` 只读挂载到 `/bootstrap.json`；`RELAY_BOOTSTRAP_FILE` 只对全新数据库生效。
-- SQLite 位于命名卷 `relay_data` 的 `/data/relay.db`。
-- 网页监控台：<http://127.0.0.1:8080/>，输入 `.env` 里的 `RELAY_ADMIN_TOKEN`。
-- `.env` 中的 `RELAY_ADMIN_TOKEN` **留空则网页监控 API 禁用**（返回 `503 dashboard_disabled`），不要留空给公网用。
-- 清空演示数据：`docker compose down -v`（会删除演示数据库卷；有真实数据时不要执行）。
-
-### 4.2 对公网开放（HTTPS + WSS）
-
-前提：域名 A/AAAA 指向服务器；安全组放行 `80/tcp`、`443/tcp`、`443/udp`；Docker Compose 可用。
-
-1. 编辑 `.env`，设置 `RELAY_DOMAIN=你的域名`、强随机 `RELAY_ADMIN_TOKEN`。
-2. 启动带 Caddy 的 profile：
+### 4.3 检查运行状态
 
 ```bash
-docker compose --profile tls up -d --build
+cd /opt/ha-relay
+docker compose ps
+docker compose logs --tail=100 relay
+curl -fsS https://你的域名/healthz
 ```
 
-3. 确认 `https://你的域名/healthz` 返回 200，网页监控台为 `https://你的域名/`，加载项使用 `wss://你的域名/ws/bridge`，Android 使用 `https://你的域名`。
-4. 生产前：替换全部 demo 用户/设备 token（不要用 demo 值）、更换实体白名单、备份数据库、限制服务器访问并查看日志。
+`healthz` 返回 JSON，含 `ok`、`version`（本次为 `1.0.0`）。刚启动时若 `curl` 失败，等几秒再看 `docker compose logs caddy`（首次签发证书需要时间）。网页监控台会显示注册设备总数、在线数、离线数，以及每台设备的在线状态、最近心跳、已在线时间和允许的实体；状态来自真实的 WebSocket 连接。
 
-**验证范围**：当前开发机没有 Docker，Compose/Caddy/Dockerfile 未在本地实际启动；已实际验证的是 Python 中继进程、模拟加载项、双设备本机端到端流程与服务器网页监控台（用无头浏览器截图）。
+### 4.4 后续更新：一条命令
 
-### 4.3 服务器环境变量
+```bash
+cd /opt/ha-relay && bash scripts/update-server.sh
+```
+
+脚本会 `git pull --ff-only` → 记录当前镜像用于回滚 → `docker compose pull` → `docker compose up -d` → 等待健康检查最多 45 秒。失败时打印 relay 日志并自动把容器切回上一个镜像。更新不会删除 SQLite 数据卷。
+
+- **发布新服务器版本**：修改仓库并提升 `server/relay/__init__.py` 的 `__version__` → 推送 `main` → 等 GitHub Actions **Build relay server** 成功（单元测试 → 构建镜像 → 容器冒烟测试 → 推送 `ghcr.io/thedongcc/ha-relay:版本号` 与 `:latest`）→ 在服务器运行上面的命令。
+- **只镜像跟随最新构建**：`.env` 保持 `RELAY_IMAGE_TAG=latest`；要固定版本则改成例如 `RELAY_IMAGE_TAG=1.0.0`，改完重新运行更新脚本。同一个版本号再次推送会覆盖同名镜像 tag，正式发布请先提升版本号。
+- **只改 `.env`、`docker-compose.yml` 或 `deploy/Caddyfile`**：在服务器改 `.env` 后运行更新脚本；Compose/Caddy 改动提交到 GitHub 后，服务器先跑一次更新脚本拉配置，再启动即可（脚本中的 `git pull` 会带上配置）。
+- **没有自动更新的守护进程**（例如 Watchtower），什么时候更新由你执行命令决定；需要定时更新可自行加一条 cron 调用更新脚本。
+- **不要在有真实数据时运行 `docker compose down -v`**：它会删除 `relay_data`、`caddy_data`、`caddy_config` 卷。确实要重新初始化演示数据时，执行后重新编辑 bootstrap 并运行更新脚本。
+
+### 4.5 环境变量一览
+
+`.env` 中由 Compose 读取的主要变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `RELAY_DOMAIN` | `relay.example.com` | Caddy 的对外域名，必须解析到服务器 |
+| `COMPOSE_PROFILES` | 模板为 `tls` | `tls` 会启动 Caddy；留空则只启动 relay |
+| `RELAY_ADMIN_TOKEN` | 空 | 网页监控台管理员令牌；生产应由 setup 脚本生成，不能留空 |
+| `RELAY_BOOTSTRAP_HOST_FILE` | `./server/demo/bootstrap.json` | 挂载到容器 `/bootstrap.json` 的宿主机文件；生产用 `./deploy/bootstrap.json` |
+| `RELAY_IMAGE_TAG` | `latest` | GHCR 服务器镜像 tag，可改为版本号固定 |
+| `RELAY_BIND_PORT` | `8080` | 仅绑定 `127.0.0.1` 的本地调试端口，不对外暴露 |
+
+relay 容器内主要变量（Compose 已传入，通常不用改）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `RELAY_HOST` / `RELAY_PORT` | `0.0.0.0` / `8080` | 监听地址 |
+| `RELAY_HOST` / `RELAY_PORT` | `0.0.0.0` / `8080` | 容器内监听地址 |
 | `RELAY_DB_PATH` | `./data/relay.db` | SQLite 路径，父目录自动创建 |
 | `RELAY_BOOTSTRAP_FILE` | 空 | 首次启动的用户/设备/权限 JSON；数据库非空时不生效 |
-| `RELAY_ADMIN_TOKEN` | 空 | 网页监控台管理员令牌；空 = 监控 API 禁用；至少建议 24 字符随机值 |
 | `RELAY_REQUEST_TIMEOUT_S` | 15 | App 等待设备响应的超时秒数 |
 | `RELAY_HEARTBEAT_INTERVAL_S` | 20 | 中继下发给加载项的心跳周期 |
 | `RELAY_HEARTBEAT_TIMEOUT_S` | 60 | 超过该时间无设备活动视为离线，必须大于心跳周期 |
@@ -239,11 +303,19 @@ ha-relay-demo/
 ├── docs/images/dashboard.png        实际运行的网页监控台截图
 ├── .github/workflows/
 │   ├── build-addon.yml                多架构加载项镜像构建和发布
-│   └── build-app.yml                  Flutter 测试、APK 构建与 Release 发布
+│   ├── build-app.yml                  Flutter 测试、APK 构建与 Release 发布
+│   └── build-server.yml               服务器测试、GHCR 镜像构建/冒烟测试/发布
 ├── docker-compose.yml               中继 + 可选 Caddy(profile: tls)
-├── deploy/Caddyfile
+├── .env.example                      生产部署模板（域名、令牌、GHCR tag 等）
+├── deploy/
+│   ├── Caddyfile                      自动 HTTPS 与反向代理
+│   └── bootstrap.example.json         真实用户/设备/权限种子模板
+├── scripts/
+│   ├── setup-server.sh                服务器首次交互配置并启动
+│   └── update-server.sh               拉最新镜像、健康检查、失败回滚
 ├── server/
 │   ├── relay/                       中继服务（含 dashboard.html）
+│   ├── Dockerfile                    服务器镜像（GitHub Actions 构建）
 │   ├── demo/bootstrap.json          演示用户、设备、权限、实体白名单
 │   ├── demo/sim_ha.py               本地模拟 HAOS bridge
 │   └── tests/                       服务器/加载项/监控台测试
@@ -266,15 +338,16 @@ ha-relay-demo/
 - 只允许白名单动作和实体；不支持任意 URL、任意服务或完整 HA 页面。
 - 未实现：实时状态订阅/推送、离线命令队列、推送通知、审计查询页、`toggle`/调光等带参数动作。
 - 加载项自动重连（指数退避 1–30 秒）；未做 Watchdog、告警和长期指标监控。
-- **未在真实环境验收**：真实 HAOS 通过 GitHub 仓库安装/更新、真实 Android 真机页面、Docker Compose/Caddy 实跑、公网 TLS。
+- **未在真实服务器验收**：完整 Compose + Caddy + 域名/公网 TLS 流程仍需在你的 Ubuntu 服务器上执行；真实 HAOS 更新按钮与真实 Android 真机页面也待现场确认。
 
 ## 验证记录
 
 以下为本机实际运行结果（最终复测见提交记录）：
 
 - 服务器：**21 个 Python 测试通过** —— 用户鉴权、未知设备不泄露、白名单、幂等/进行中冲突/TTL、离线/超时、设备重连替换、真实加载项代码 + 假 HA API 的端到端调用、心跳超时、明文 WS 拒绝、网页监控台路由/鉴权/状态统计/转义等。
+- 服务器部署脚本：在本地用模拟 `docker` 命令验证了 `setup-server.sh`（含 `--no-start`）生成配置、校验实体、随机令牌、权限和后续更新调用；两个脚本均通过 `bash -n` 语法检查，`update-server.sh` 的拉取/启动/健康检查路径由模拟环境验证。真实 Docker 拉取与更新待你的服务器现场验收。
 - 无头浏览器实测：中继 + 1 台模拟 HAOS 在线时，`http://127.0.0.1:18081/` 登录后显示 **总数 2、在线 1、离线 1**，设备卡展示心跳/时间/实体；截图已保存至 [docs/images/dashboard.png](docs/images/dashboard.png)。
 - Flutter：`flutter analyze` 无问题，**14 个测试通过**（包含新的一键示例灯组件行为测试）。
 - 加载项镜像：GitHub Actions run `52261822532` 全部成功（prepare、amd64、aarch64、multi-arch manifest）；从 GHCR **匿名**拉取 `ghcr.io/thedongcc/ha-relay-bridge:0.2.0` manifest 返回 HTTP 200，包含 `linux/amd64` 和 `linux/arm64`。
 - Android APK：GitHub Actions run `52262554455` 全部成功（Flutter 3.38.5、Temurin Java 17），已发布到 [Release app-v1.1.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.1.0)；下载后的 APK 与 Release 附件 SHA-256 一致：`4d18e2b876877ad17773554d2a84dd038468b869894053a116cf16226f76dfb9`。`aapt2 dump badging` 确认包名 `com.harelay.ha_relay_app`、版本名 `1.1.0`、版本号 `2`、targetSdk 36、`INTERNET` 权限；`apksigner verify` 通过（Android Debug 证书）。
-- 尚未真实验收：真实 HAOS 添加仓库后安装及点击“更新”、真实 Android 设备页面、Docker/Caddy 实跑和公网 TLS。
+- 尚未真实验收：真实 HAOS 添加仓库后安装及点击“更新”、真实 Android 设备页面、完整 Compose/Caddy 公网 TLS。服务器镜像本身由 GitHub Actions 实际构建、启动并做健康/管理 API 冒烟测试。

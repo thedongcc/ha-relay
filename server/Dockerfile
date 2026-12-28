@@ -1,5 +1,9 @@
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.source="https://github.com/thedongcc/ha-relay" \
+      org.opencontainers.image.title="HA Relay" \
+      org.opencontainers.image.description="Self-hosted relay between the Android app and HAOS add-ons"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 

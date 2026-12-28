@@ -1,8 +1,8 @@
 services:
   relay:
-    build:
-      context: ./server
-    image: ha-relay-demo:local
+    # Pull from GitHub's registry; the image is built and smoke-tested by
+    # .github/workflows/build-server.yml on every push to main that changes server/.
+    image: ghcr.io/thedongcc/ha-relay:${RELAY_IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       RELAY_HOST: 0.0.0.0
@@ -21,7 +21,9 @@ services:
       RELAY_ADMIN_TOKEN: ${RELAY_ADMIN_TOKEN:-}
     volumes:
       - relay_data:/data
-      - ./server/demo/bootstrap.json:/bootstrap.json:ro
+      # The production default is declared in .env.example. The fallback keeps
+      # a plain `docker compose up` usable as a local demo.
+      - ${RELAY_BOOTSTRAP_HOST_FILE:-./server/demo/bootstrap.json}:/bootstrap.json:ro
     ports:
       # Local/demo only. Public traffic should go through Caddy on 443.
       - "127.0.0.1:${RELAY_BIND_PORT:-8080}:8080"
