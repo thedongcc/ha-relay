@@ -93,6 +93,18 @@ bootstrap = {
 bootstrap_path = root / "deploy" / "bootstrap.json"
 bootstrap_path.write_text(json.dumps(bootstrap, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 os.chmod(bootstrap_path, 0o600)
+# The relay image intentionally runs as an unprivileged uid/gid 10001. A bind
+# mount keeps the host ownership and mode, so a root-owned 0600 file is
+# unreadable inside the container (PermissionError: /bootstrap.json). Give it
+# to the container uid when running as root; non-root setups fall back to a
+# read-only world-readable file. .env stays private because Compose reads it on
+# the host and it is not bind-mounted into the container.
+if hasattr(os, "chown"):
+    try:
+        os.chown(bootstrap_path, 10001, 10001)
+    except OSError:
+        os.chmod(bootstrap_path, 0o644)
+        print("提示：当前用户无法把 bootstrap 转给容器 uid 10001，已设为 0644 供只读挂载。")
 
 env_text = (root / ".env.example").read_text(encoding="utf-8")
 
@@ -115,7 +127,7 @@ os.chmod(env_path, 0o600)
 PY
 
 echo
-echo "配置已生成：.env（权限 600）、deploy/bootstrap.json（权限 600，已加入 .gitignore）。"
+echo "配置已生成：.env（权限 600）、deploy/bootstrap.json（已加入 .gitignore，并适配容器用户 uid 10001 的只读访问）。"
 echo
 echo "===== HAOS 加载项“配置”页填写 ====="
 echo "relay_url: wss://${DOMAIN}/ws/bridge"

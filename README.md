@@ -215,7 +215,7 @@ bash scripts/setup-server.sh
 
 1. 询问域名和要允许控制的实体 ID（例如 `light.ke_ting_deng, switch.cha_zuo`），去重并校验；
 2. 用 `openssl rand -hex 32` 生成管理员、App 用户、HAOS 设备三个独立 token；
-3. 以 `600` 权限写入 `.env` 与 `deploy/bootstrap.json`（两者都已加入 `.gitignore`，不会提交到 GitHub）；
+3. 写入 `.env`（权限 `600`）与 `deploy/bootstrap.json`（两者都已加入 `.gitignore`，不会提交到 GitHub）；bootstrap 会只读挂载进 relay 容器，所以脚本会把它的属主设为容器用户 `10001:10001`、权限 `600`。如果你以非 root 用户运行 setup、无法执行 `chown`，脚本会自动退回到 `644` 以保证容器能读取；
 4. 拉取镜像、启动 relay + Caddy、做健康检查。
 
 按脚本最后打印的值填写（**不要继续使用 demo token**）：
@@ -273,6 +273,7 @@ cd /opt/ha-relay && bash scripts/update-server.sh
 首次配置的典型故障：
 
 - `dependency failed to start: container ha-relay-relay-1 is unhealthy`：relay 没有通过启动或健康检查。先看日志定位原因；
+- 日志出现 `PermissionError: [Errno 13] Permission denied: '/bootstrap.json'`：宿主机上的 bootstrap 文件属主是 `root:root` 且权限 `600`，而 relay 容器以 uid `10001` 运行，只读挂载后无法读取。你不需要再次重置，在服务器执行 `chown 10001:10001 deploy/bootstrap.json && chmod 600 deploy/bootstrap.json`，然后执行 `bash scripts/update-server.sh` 即可；服务器以 root 运行 setup 时新版脚本会自动完成这一步；
 - 网页监控台提示管理员 token 错误、App 返回 401、HAOS 一直连不上：通常是重新配置后 token 与旧数据库不一致，或 HAOS 加载项仍在用上一次打印的值；
 - 改了 `deploy/bootstrap.json` 的实体白名单或 token，但没有任何变化：bootstrap 只导入空数据库，旧卷仍然存在。
 

@@ -115,7 +115,7 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 
 ### 3.5 部署
 
-- 正式部署：Ubuntu 24.04 + Docker，代码在 `/opt/ha-relay`。`bash scripts/setup-server.sh` 首次交互生成 `600` 权限的 `.env` 与 `deploy/bootstrap.json`（管理员、用户、设备三个独立强随机 token），再调用 `bash scripts/update-server.sh` 拉镜像并启动。`--no-start` 允许首次启动前先补好多设备种子。
+- 正式部署：Ubuntu 24.04 + Docker，代码在 `/opt/ha-relay`。`bash scripts/setup-server.sh` 首次交互生成 `600` 权限的 `.env` 与 `deploy/bootstrap.json`（管理员、用户、设备三个独立强随机 token），再调用 `bash scripts/update-server.sh` 拉镜像并启动。`--no-start` 允许首次启动前先补好多设备种子。relay 容器以 uid `10001` 运行，setup 根运行时会 `chown 10001:10001 deploy/bootstrap.json`，非 root 无法 chown 时退回到 `0644`，避免 bind mount 的 `Permission denied: '/bootstrap.json'`。
 - 服务器不编译：`docker-compose.yml` 的 relay 只有 `image: ghcr.io/thedongcc/ha-relay:<tag>`；Caddy（profile `tls`）自动申请/续期证书，把 HTTPS 与 WSS 反代到 `relay:8080`。域名 A/AAAA 指向服务器，云安全组/UFW 放行 80/tcp、443/tcp、443/udp。SQLite 放命名卷 `relay_data`，证书放 Caddy 命名卷。
 - 更新：修改服务器代码并提升 `server/relay/__init__.py` 的 `__version__` → 推 `main` → 等 GitHub Actions **Build relay server** 成功 → 服务器执行 `bash scripts/update-server.sh`。脚本做 `git pull --ff-only`、记录旧镜像为 rollback、`docker compose pull`、`up -d`、最多 45 秒容器内健康检查；`up` 本身失败（例如 relay unhealthy 导致 Caddy 依赖不满足）或后续健康检查超时都会打印 relay 日志并切回旧镜像。`.env` 可用 `RELAY_IMAGE_TAG` 固定版本。没有 Watchtower 之类常驻自动更新器，更新时机由用户命令决定。
 - 配置错误重置：`bash scripts/reset-server.sh [--yes] [--no-start]` 清理 relay/caddy 容器、`relay_data`、`caddy_data`、`caddy_config` 三个卷以及生成的 `.env`、`deploy/bootstrap.json`，随后重新运行 setup；不清除 git 源码。适用于首次配置错误或只有演示数据的阶段，有真实数据前必须先备份。
