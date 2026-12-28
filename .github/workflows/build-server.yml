@@ -63,7 +63,10 @@ jobs:
           test -n "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "Building ghcr.io/thedongcc/ha-relay:$VERSION and :latest"
-          docker build \
+          # Keep the published artifact a single-platform image without
+          # provenance/SBOM attestation manifests; GHCR currently rejects the
+          # final manifest after accepting layers when Docker adds them.
+          docker buildx build --load --provenance=false --sbom=false \
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "ghcr.io/thedongcc/ha-relay:$VERSION" \
