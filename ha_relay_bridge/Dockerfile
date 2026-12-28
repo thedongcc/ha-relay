@@ -8,6 +8,6 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY ha_relay_bridge /app/ha_relay_bridge
+COPY . /app/ha_relay_bridge
 
 CMD ["python", "-u", "-m", "ha_relay_bridge"]
