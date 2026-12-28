@@ -160,6 +160,30 @@ Widget _appWith(_FakeRelayApi fake, {String token = ''}) {
 }
 
 void main() {
+  testWidgets('连接页使用普通明文键盘，不隐藏令牌', (tester) async {
+    _usePhoneSurface(tester);
+    await tester.pumpWidget(
+      const RelayApp(
+        initialBaseUrl: 'https://relay.example.com',
+        initialToken: 'demo-token',
+      ),
+    );
+
+    final urlField = tester.widget<TextField>(
+      find.byKey(const Key('base-url-field')),
+    );
+    final tokenField = tester.widget<TextField>(
+      find.byKey(const Key('token-field')),
+    );
+    expect(urlField.obscureText, isFalse);
+    expect(tokenField.obscureText, isFalse);
+    expect(urlField.keyboardType, TextInputType.url);
+    expect(tokenField.keyboardType, TextInputType.text);
+    expect(find.byIcon(Icons.visibility_outlined), findsNothing);
+    expect(find.byIcon(Icons.visibility_off_outlined), findsNothing);
+    expect(find.textContaining('明文显示'), findsOneWidget);
+  });
+
   testWidgets('连接页校验地址与令牌，并显示认证失败信息', (tester) async {
     _usePhoneSurface(tester);
     final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());

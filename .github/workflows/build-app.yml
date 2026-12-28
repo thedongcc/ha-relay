@@ -36,6 +36,19 @@ jobs:
           flutter-version: '3.38.5'
           cache: true
 
+      - name: Read app version from pubspec
+        id: app_version
+        working-directory: app
+        run: |
+          set -euo pipefail
+          raw=$(awk '/^version:[[:space:]]*/ {print $2; exit}' pubspec.yaml)
+          if [[ ! "$raw" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
+            echo "pubspec version must look like X.Y.Z+N, got: $raw" >&2
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "build=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+
       - name: Resolve packages
         working-directory: app
         run: flutter pub get
@@ -50,42 +63,88 @@ jobs:
 
       - name: Build demo debug APK
         working-directory: app
-        run: flutter build apk --debug --build-name 1.1.0 --build-number 2
+        run: |
+          flutter build apk --debug \
+            --build-name "${{ steps.app_version.outputs.version }}" \
+            --build-number "${{ steps.app_version.outputs.build }}"
+
+      - name: Sign APK with persistent update key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APK=app/build/app/outputs/flutter-apk/app-debug.apk
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::warning title=Update signing key missing::Set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD to make future APKs update over the installed app."
+            exit 0
+          fi
+          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name secret is missing"
+              exit 1
+            fi
+          done
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          KEYSTORE="$RUNNER_TEMP/ha-relay-update.p12"
+          SIGNED="$RUNNER_TEMP/ha-relay-app-signed.apk"
+          cleanup() { rm -f "$KEYSTORE" "$SIGNED" "$SIGNED.idsig"; }
+          trap cleanup EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" --ks-type PKCS12 \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --out "$SIGNED" "$APK"
+          "$APKSIGNER" verify --verbose --print-certs "$SIGNED"
+          mv "$SIGNED" "$APK"
 
       - name: Verify APK identity
+        env:
+          APP_VERSION: ${{ steps.app_version.outputs.version }}
+          APP_BUILD: ${{ steps.app_version.outputs.build }}
         run: |
+          set -euo pipefail
           APK=app/build/app/outputs/flutter-apk/app-debug.apk
           ls -lh "$APK"
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
           "$AAPT" dump badging "$APK" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|application-label:|uses-permission:)' | sed -n '1,12p'
-          "$AAPT" dump badging "$APK" | grep -q "versionCode='2'"
-          "$AAPT" dump badging "$APK" | grep -q "versionName='1.1.0'"
+          "$AAPT" dump badging "$APK" | grep -q "versionCode='${APP_BUILD}'"
+          "$AAPT" dump badging "$APK" | grep -q "versionName='${APP_VERSION}'"
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.app_version.outputs.version }}
+          APP_BUILD: ${{ steps.app_version.outputs.build }}
         run: |
           set -euo pipefail
           APK=app/build/app/outputs/flutter-apk/app-debug.apk
           cp "$APK" ha-relay-app-debug.apk
           sha256sum ha-relay-app-debug.apk > ha-relay-app-debug.apk.sha256
           cat ha-relay-app-debug.apk.sha256
-          TAG="app-v1.1.0"
-          NOTES=$(cat <<'EOF'
+          TAG="app-v${APP_VERSION}"
+          TITLE="HA Relay Android Demo ${APP_VERSION}"
+          NOTES=$(cat <<EOF
           HA Relay 演示 Android 客户端（Flutter）。
 
-          - 一键示例灯、实体状态、设备列表。
-          - 支持设备离线/请求超时/重试提示。
-          - 默认中继地址：http://10.0.2.2:8080（Android 模拟器访问本机）。
-          - Debug 签名，仅用于演示，请不要用于生产分发。
+          - App 版本：${APP_VERSION}（构建号 ${APP_BUILD}）。
+          - 一键示例灯、实体状态、设备列表；设备离线/请求超时/重试提示。
+          - 连接页的服务器地址和用户令牌输入框改为普通键盘明文输入；令牌仍只保存在本次运行的内存中。
+          - App 默认 HTTP 超时为 30 秒，比中继服务器的 15 秒设备等待更久，因此设备超时会先收到服务器返回的可重试提示（device_timeout）；超时提示会显示所连接的服务器地址。
+          - 默认中继地址：http://10.0.2.2:8080（Android 模拟器访问本机）；真机请填 https://你的中继域名。
+          - 若仓库配置了更新签名密钥，本版本起使用固定密钥签名；未配置时退回临时 Debug 签名，仅供演示。
 
-          在 App 连接页可修改服务器地址与用户 token；真机连接时请填入你的中继地址，生产环境请使用 HTTPS/WSS。
+          **升级提示**：1.1.0 使用临时 Debug 签名，首次升级到 1.1.1 需要先卸载旧版再安装；从 1.1.1 起，后续版本可直接覆盖安装/升级。卸载会清除应用内填写的地址和 token（它们本来也不持久化保存）。
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "HA Relay Android Demo 1.1.0" --notes "$NOTES"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
             gh release upload "$TAG" ha-relay-app-debug.apk ha-relay-app-debug.apk.sha256 --clobber
           else
             gh release create "$TAG" ha-relay-app-debug.apk ha-relay-app-debug.apk.sha256 \
-              --title "HA Relay Android Demo 1.1.0" --notes "$NOTES" --latest
+              --title "$TITLE" --notes "$NOTES" --latest
           fi

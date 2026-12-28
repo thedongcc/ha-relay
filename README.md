@@ -26,7 +26,7 @@
 | Android App | [app/](app/) | Flutter；连接页、设备/实体状态、**“快捷示例 · 一键开关灯”按钮**、实体开关、刷新、加载/离线/错误/重试状态 |
 | 加载项自动构建 | [.github/workflows/build-addon.yml](.github/workflows/build-addon.yml) | 推送改动后由 GitHub Actions 构建 amd64/aarch64 镜像，推送到 `ghcr.io/thedongcc/ha-relay-bridge` 并发布多架构 manifest |
 | 服务器镜像自动构建 | [.github/workflows/build-server.yml](.github/workflows/build-server.yml) | 自动跑 21 个 Python 测试，构建并冒烟测试中继容器，推送 `ghcr.io/thedongcc/ha-relay:版本号` 与 `:latest` 到 GHCR |
-| Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并发布到 GitHub Release（`app-v1.1.0`） |
+| Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并用固定的更新密钥签名，再按 `pubspec.yaml` 版本发布到 GitHub Release（例如 `app-v1.1.1`） |
 | 服务器部署 | [docker-compose.yml](docker-compose.yml)、[scripts/setup-server.sh](scripts/setup-server.sh)、[scripts/update-server.sh](scripts/update-server.sh)、[scripts/reset-server.sh](scripts/reset-server.sh) | 服务器只拉 GHCR 镜像不本地编译；Caddy 自动 HTTPS/WSS；首次生成强随机令牌；一条命令更新，启动或健康检查失败自动回滚镜像；配置填错可一条命令清空重来 |
 | 模拟与测试 | [server/demo/](server/demo/)、[server/tests/](server/tests/)、[app/test/](app/test/) | 本地模拟 HAOS 设备；真实加载项代码 + 假 HA API 的端到端测试；Flutter 单元/组件测试 |
 
@@ -153,16 +153,38 @@ python demo/sim_ha.py --device-id ha_demo_002 --device-token demo-device-token-0
 
 `sim_ha.py` 只用于本地演示：用和真实加载项相同的小型 WebSocket 协议连接中继，在内存中模拟灯、开关和传感器，不调用 Home Assistant。刷新监控台即可看到在线数量变化。
 
-### 3.4 安装 Android App 并一键开关灯
+### 3.4 安装 Android App、命令行更新并一键开关灯
 
-- 从 [Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`。当前 App 版本 `1.1.0+2`，Android 7.0+，Debug 签名、约 137 MB。
+- 从 [Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`。当前 App 版本 `1.1.1+3`，Android 7.0+，debug 构建约 137 MB。固定下载地址：`https://github.com/thedongcc/ha-relay/releases/latest/download/ha-relay-app-debug.apk`。
 - 安装后在连接页填写：
   - Android 模拟器：`http://10.0.2.2:8080`
   - USB 真机可先执行 `adb reverse tcp:8080 tcp:8080`，再填 `http://127.0.0.1:8080`
   - 局域网真机：填服务器的局域网 IP，例如 `http://192.168.1.10:8080`，并保证电脑防火墙放行 8080
   - 用户 token：`demo-user-token-2026`
 - 连接成功后，首页顶部有 **“快捷示例 · 一键开关灯”** 卡片。点击按钮，App 会向允许列表中第一盏在线设备的灯发送 `light.turn_on` 或 `light.turn_off`，并刷新实体状态。演示数据里是 `light.demo_kitchen`；正式部署时会自动用你自己白名单里的第一盏 `light.*`。
-- 下方设备列表中的实体卡片也支持开关灯/开关和刷新状态。App 不会把用户 token 持久化到磁盘，重启后需要重新输入。
+- 下方设备列表中的实体卡片也支持开关灯/开关和刷新状态。连接页的服务器地址和用户令牌输入框均为**普通键盘明文显示**，连接页会说明这一点；令牌只保存在本次运行内存中，不写入磁盘，重启后需要重新输入。
+- **超时提示**：中继等待设备默认 15 秒，App 的 HTTP 超时为 30 秒。正常情况下设备超时会先收到中继返回的可重试 `device_timeout`；若网络丢包、地址不可达或服务器未响应，App 在 30 秒后才显示 `client_timeout`，消息会带上实际等待秒数、所填服务器地址和排查建议。先确认手机浏览器能打开 `https://你的域名/healthz`，并检查手机网络。
+
+**用命令行更新 App**（Windows PowerShell；需要 `adb`，手机开启“USB 调试”并授权电脑）：
+
+```powershell
+# 1. 下载最新 Release 的 APK（latest 地址会随新版本自动指向最新包）
+curl.exe -L -f --retry 3 -o ha-relay-app-debug.apk "https://github.com/thedongcc/ha-relay/releases/latest/download/ha-relay-app-debug.apk"
+
+# 2. 确认手机已连接
+adb devices
+
+# 3. 仅在第一次从 1.1.0 升级到 1.1.1 时需要：旧包使用临时调试签名，先卸载一次
+adb uninstall com.harelay.ha_relay_app
+adb install ha-relay-app-debug.apk
+
+# 4. 从 1.1.1 起，以后版本可直接覆盖更新（不需要先卸载）
+adb install -r ha-relay-app-debug.apk
+```
+
+Linux/macOS 第 1 步把 `curl.exe` 换成 `curl`，其他相同。没有数据线时，也可以把最新 APK 下载到手机直接覆盖安装。**升级 App 不需要操作服务器或 HAOS**，三者独立更新。
+
+1.1.0 在 GitHub Actions 中用临时 debug 密钥签名，所以那个包的私钥没有保留、无法为它签发同签名的新包；1.1.1 起流水线用仓库 Secrets 里固定的更新密钥签名，之后的 APK 可以连续覆盖安装。维护者需妥善离线备份 `ANDROID_KEYSTORE_*` 对应的密钥和密码；丢失私钥后同样只能卸载重装。卸载不会影响服务器和 HAOS，App 内本来也不持久化地址和 token。
 
 从源码运行/构建：
 
@@ -182,7 +204,7 @@ Debug 构建允许本地明文 HTTP；公开发布必须使用 HTTPS/WSS。不�
 # 服务器：21 个测试
 cd server && python -m unittest discover -s tests -v
 
-# Flutter：静态检查 + 14 个测试
+# Flutter：静态检查 + 16 个测试
 cd app && flutter analyze && flutter test
 ```
 
@@ -324,7 +346,7 @@ relay 容器内主要变量（Compose 已传入，通常不用改）：
 | `RELAY_HOST` / `RELAY_PORT` | `0.0.0.0` / `8080` | 容器内监听地址 |
 | `RELAY_DB_PATH` | `./data/relay.db` | SQLite 路径，父目录自动创建 |
 | `RELAY_BOOTSTRAP_FILE` | 空 | 首次启动的用户/设备/权限 JSON；数据库非空时不生效 |
-| `RELAY_REQUEST_TIMEOUT_S` | 15 | App 等待设备响应的超时秒数 |
+| `RELAY_REQUEST_TIMEOUT_S` | 15 | 服务器等待设备响应的超时秒数；App HTTP 超时默认 30 秒，留出时间接收 `device_timeout` |
 | `RELAY_HEARTBEAT_INTERVAL_S` | 20 | 中继下发给加载项的心跳周期 |
 | `RELAY_HEARTBEAT_TIMEOUT_S` | 60 | 超过该时间无设备活动视为离线，必须大于心跳周期 |
 | `RELAY_IDEMPOTENCY_TTL_S` | 60 | 幂等结果保留时间 |

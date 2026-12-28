@@ -19,11 +19,16 @@ String generateRequestId() {
 
 /// REST client for the relay server. No Home Assistant token ever enters the app.
 class RelayApiClient {
+  /// Slightly longer than the relay's default 15-second device timeout.
+  /// This lets the server's structured `device_timeout` response arrive
+  /// before the HTTP client gives up with a generic `client_timeout`.
+  static const Duration defaultTimeout = Duration(seconds: 30);
+
   RelayApiClient({
     required String baseUrl,
     required String token,
     http.Client? client,
-    Duration timeout = const Duration(seconds: 15),
+    Duration timeout = defaultTimeout,
   }) : baseUrl = normalizeBaseUrl(baseUrl),
        token = token.trim(),
        _client = client ?? http.Client(),
@@ -141,9 +146,14 @@ class RelayApiClient {
     try {
       return await request().timeout(_timeout);
     } on TimeoutException {
+      final waited = _timeout.inSeconds > 0
+          ? '${_timeout.inSeconds} 秒'
+          : '${_timeout.inMilliseconds} 毫秒';
       throw RelayApiException(
         code: 'client_timeout',
-        message: '请求超时，中继服务器或网络没有及时响应',
+        message:
+            '请求超时（$waited），中继服务器或网络没有及时响应。'
+            '请确认地址 $baseUrl 可在手机浏览器打开，并检查服务器与网络后重试',
       );
     } on SocketException {
       throw RelayApiException(

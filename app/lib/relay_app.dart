@@ -103,7 +103,6 @@ class _ConnectPageState extends State<ConnectPage> {
   late final TextEditingController _baseUrlController;
   late final TextEditingController _tokenController;
   bool _connecting = false;
-  bool _obscureToken = true;
   String? _error;
 
   @override
@@ -271,6 +270,7 @@ class _ConnectPageState extends State<ConnectPage> {
                                   controller: _baseUrlController,
                                   enabled: !_connecting,
                                   keyboardType: TextInputType.url,
+                                  obscureText: false,
                                   autocorrect: false,
                                   enableSuggestions: false,
                                   textInputAction: TextInputAction.next,
@@ -285,29 +285,16 @@ class _ConnectPageState extends State<ConnectPage> {
                                   key: const Key('token-field'),
                                   controller: _tokenController,
                                   enabled: !_connecting,
-                                  obscureText: _obscureToken,
+                                  keyboardType: TextInputType.text,
+                                  obscureText: false,
                                   autocorrect: false,
                                   enableSuggestions: false,
                                   textInputAction: TextInputAction.done,
                                   onSubmitted: (_) => _connect(),
-                                  decoration: InputDecoration(
+                                  decoration: const InputDecoration(
                                     labelText: '用户令牌',
                                     hintText: '登录中继服务器使用的用户 token',
-                                    prefixIcon: const Icon(Icons.key_rounded),
-                                    suffixIcon: IconButton(
-                                      tooltip: _obscureToken ? '显示令牌' : '隐藏令牌',
-                                      onPressed: _connecting
-                                          ? null
-                                          : () => setState(
-                                              () => _obscureToken =
-                                                  !_obscureToken,
-                                            ),
-                                      icon: Icon(
-                                        _obscureToken
-                                            ? Icons.visibility_off_outlined
-                                            : Icons.visibility_outlined,
-                                      ),
-                                    ),
+                                    prefixIcon: Icon(Icons.key_rounded),
                                   ),
                                 ),
                                 if (_error != null) ...[
@@ -360,7 +347,7 @@ class _ConnectPageState extends State<ConnectPage> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  '令牌仅保存在本次运行的内存中，不会写入 Android 的 Home Assistant 长期令牌。',
+                                  '令牌会在输入框中明文显示（请留意周围环境），仅保存在本次运行的内存中，不会写入磁盘或 Android 的 Home Assistant 长期令牌。',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: const Color(0xFF7C8BA1),
                                     height: 1.45,

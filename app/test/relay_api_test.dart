@@ -256,10 +256,30 @@ void main() {
         throwsA(
           isA<RelayApiException>()
               .having((error) => error.code, 'code', 'client_timeout')
-              .having((error) => error.isRetryable, 'isRetryable', isTrue),
+              .having((error) => error.isRetryable, 'isRetryable', isTrue)
+              .having(
+                (error) => error.message,
+                'message',
+                allOf(
+                  contains('20 毫秒'),
+                  contains('https://relay.example.com'),
+                  contains('网络'),
+                ),
+              ),
         ),
       );
     });
+
+    test(
+      'default HTTP timeout leaves headroom for the server device timeout',
+      () {
+        expect(
+          RelayApiClient.defaultTimeout,
+          greaterThan(const Duration(seconds: 15)),
+        );
+        expect(RelayApiClient.defaultTimeout, const Duration(seconds: 30));
+      },
+    );
 
     test('generateRequestId returns fresh 32-character lowercase hex ids', () {
       final ids = List.generate(100, (_) => generateRequestId());
