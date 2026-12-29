@@ -1,8 +1,5 @@
 import 'models.dart';
 
-/// Kind of user-created control shown on the custom panel.
-enum ControlKind { toggle, status }
-
 class SavedConnection {
   const SavedConnection({
     required this.baseUrl,
@@ -17,35 +14,15 @@ class SavedConnection {
   final String token;
 }
 
-class ControlCategory {
-  const ControlCategory({
-    this.id,
-    required this.name,
-    this.sortOrder = 0,
-  });
-
-  final int? id;
-  final String name;
-  final int sortOrder;
-
-  ControlCategory copyWith({int? id, String? name, int? sortOrder}) {
-    return ControlCategory(
-      id: id ?? this.id,
-      name: name ?? this.name,
-      sortOrder: sortOrder ?? this.sortOrder,
-    );
-  }
-}
-
-/// A user-created switch or status display matched to one device entity.
-class CustomControl {
-  const CustomControl({
+/// A panel item bound to one `(deviceId, entityId)` pair.
+/// The control kind (switch vs status display) is inferred automatically
+/// from the entity domain rather than chosen manually.
+class PanelItem {
+  const PanelItem({
     this.id,
     required this.deviceId,
     required this.entityId,
     required this.title,
-    required this.kind,
-    this.categoryId,
     this.sortOrder = 0,
   });
 
@@ -53,27 +30,22 @@ class CustomControl {
   final String deviceId;
   final String entityId;
   final String title;
-  final ControlKind kind;
-  final int? categoryId;
   final int sortOrder;
 
-  CustomControl copyWith({
+  ControlKind get kind => inferControlKind(entityId);
+
+  PanelItem copyWith({
     int? id,
     String? deviceId,
     String? entityId,
     String? title,
-    ControlKind? kind,
-    int? categoryId,
-    bool clearCategory = false,
     int? sortOrder,
   }) {
-    return CustomControl(
+    return PanelItem(
       id: id ?? this.id,
       deviceId: deviceId ?? this.deviceId,
       entityId: entityId ?? this.entityId,
       title: title ?? this.title,
-      kind: kind ?? this.kind,
-      categoryId: clearCategory ? null : (categoryId ?? this.categoryId),
       sortOrder: sortOrder ?? this.sortOrder,
     );
   }
@@ -88,59 +60,56 @@ class CachedSnapshot {
   static const empty = CachedSnapshot(devices: [], entities: {});
 }
 
-/// Persistent local storage for connection info, user categories, custom
-/// controls and the latest device/entity snapshot.
+/// Local persistence for connection credentials, per-HAOS panels, selected
+/// HAOS device, cached device/entity snapshots and last sync timestamp.
 abstract class AppStore {
   Future<SavedConnection?> loadConnection();
   Future<void> saveConnection(SavedConnection connection);
 
-  Future<List<ControlCategory>> listCategories();
-  Future<ControlCategory> saveCategory(ControlCategory category);
-  Future<void> deleteCategory(int id);
+  Future<String?> loadSelectedDeviceId();
+  Future<void> saveSelectedDeviceId(String? deviceId);
 
-  Future<List<CustomControl>> listControls();
-  Future<CustomControl> saveControl(CustomControl control);
-  Future<void> deleteControl(int id);
+  Future<List<PanelItem>> listPanelItems({String? deviceId});
+  Future<PanelItem> savePanelItem(PanelItem item);
+  Future<void> removePanelItem({
+    required String deviceId,
+    required String entityId,
+  });
+  Future<void> deletePanelItem(int id);
 
   Future<CachedSnapshot> loadSnapshot();
   Future<void> saveSnapshot(
     List<RelayDevice> devices,
     Map<String, List<EntityState>> entities,
   );
+  Future<void> clearSnapshot();
 
   Future<DateTime?> loadLastSyncedAt();
-  Future<void> saveLastSyncedAt(DateTime time);
+  Future<void> saveLastSyncedAt(DateTime? time);
 }
 
-/// In-memory implementation used by tests and as a fallback.
+/// In-memory [AppStore] used by tests and fallback environments.
 class MemoryAppStore implements AppStore {
   MemoryAppStore({
     this.connection,
-    List<ControlCategory>? categories,
-    List<CustomControl>? controls,
+    this.selectedDeviceId,
+    List<PanelItem>? panelItems,
     this.snapshot = CachedSnapshot.empty,
     this.lastSyncedAt,
-  }) : categories = List<ControlCategory>.of(categories ?? const []),
-       controls = List<CustomControl>.of(controls ?? const []) {
-    for (final category in this.categories) {
-      if (category.id != null && category.id! > _nextCategoryId) {
-        _nextCategoryId = category.id! + 1;
-      }
-    }
-    for (final control in this.controls) {
-      if (control.id != null && control.id! > _nextControlId) {
-        _nextControlId = control.id! + 1;
+  }) : panelItems = List<PanelItem>.of(panelItems ?? const []) {
+    for (final item in this.panelItems) {
+      if (item.id != null && item.id! >= _nextId) {
+        _nextId = item.id! + 1;
       }
     }
   }
 
   SavedConnection? connection;
-  final List<ControlCategory> categories;
-  final List<CustomControl> controls;
+  String? selectedDeviceId;
+  final List<PanelItem> panelItems;
   CachedSnapshot snapshot;
   DateTime? lastSyncedAt;
-  int _nextCategoryId = 1;
-  int _nextControlId = 1;
+  int _nextId = 1;
 
   @override
   Future<SavedConnection?> loadConnection() async => connection;
@@ -151,84 +120,67 @@ class MemoryAppStore implements AppStore {
   }
 
   @override
-  Future<List<ControlCategory>> listCategories() async {
-    final result = List<ControlCategory>.of(categories);
-    result.sort(
-      (a, b) => a.sortOrder != b.sortOrder
-          ? a.sortOrder.compareTo(b.sortOrder)
-          : (a.id ?? 0).compareTo(b.id ?? 0),
-    );
-    return result;
+  Future<String?> loadSelectedDeviceId() async => selectedDeviceId;
+
+  @override
+  Future<void> saveSelectedDeviceId(String? deviceId) async {
+    selectedDeviceId = deviceId;
   }
 
   @override
-  Future<ControlCategory> saveCategory(ControlCategory category) async {
-    final name = category.name.trim();
-    if (category.id == null) {
-      final saved = category.copyWith(id: _nextCategoryId++, name: name);
-      categories.add(saved);
+  Future<List<PanelItem>> listPanelItems({String? deviceId}) async {
+    final items = deviceId == null
+        ? List<PanelItem>.of(panelItems)
+        : panelItems.where((item) => item.deviceId == deviceId).toList();
+    items.sort((a, b) {
+      final byOrder = a.sortOrder.compareTo(b.sortOrder);
+      return byOrder != 0 ? byOrder : (a.id ?? 0).compareTo(b.id ?? 0);
+    });
+    return items;
+  }
+
+  @override
+  Future<PanelItem> savePanelItem(PanelItem item) async {
+    final title = item.title.trim();
+    if (item.id != null) {
+      final saved = item.copyWith(title: title);
+      final idx = panelItems.indexWhere((e) => e.id == item.id);
+      if (idx >= 0) {
+        panelItems[idx] = saved;
+      } else {
+        panelItems.add(saved);
+      }
       return saved;
     }
-    final index = categories.indexWhere((item) => item.id == category.id);
-    final saved = category.copyWith(name: name);
-    if (index >= 0) {
-      categories[index] = saved;
-    } else {
-      categories.add(saved);
+    final existingIdx = panelItems.indexWhere(
+      (e) => e.deviceId == item.deviceId && e.entityId == item.entityId,
+    );
+    if (existingIdx >= 0) {
+      final saved = item.copyWith(
+        id: panelItems[existingIdx].id,
+        title: title,
+      );
+      panelItems[existingIdx] = saved;
+      return saved;
     }
+    final saved = item.copyWith(id: _nextId++, title: title);
+    panelItems.add(saved);
     return saved;
   }
 
   @override
-  Future<void> deleteCategory(int id) async {
-    categories.removeWhere((item) => item.id == id);
-    for (var i = 0; i < controls.length; i++) {
-      if (controls[i].categoryId == id) {
-        controls[i] = controls[i].copyWith(clearCategory: true);
-      }
-    }
-  }
-
-  @override
-  Future<List<CustomControl>> listControls() async {
-    final result = List<CustomControl>.of(controls);
-    result.sort(
-      (a, b) => a.sortOrder != b.sortOrder
-          ? a.sortOrder.compareTo(b.sortOrder)
-          : (a.id ?? 0).compareTo(b.id ?? 0),
+  Future<void> removePanelItem({
+    required String deviceId,
+    required String entityId,
+  }) async {
+    panelItems.removeWhere(
+      (e) => e.deviceId == deviceId && e.entityId == entityId,
     );
-    return result;
   }
 
   @override
-  Future<CustomControl> saveControl(CustomControl control) async {
-    if (control.id == null) {
-      final existing = controls.indexWhere(
-        (item) =>
-            item.deviceId == control.deviceId &&
-            item.entityId == control.entityId,
-      );
-      if (existing >= 0) {
-        final saved = control.copyWith(id: controls[existing].id);
-        controls[existing] = saved;
-        return saved;
-      }
-      final saved = control.copyWith(id: _nextControlId++);
-      controls.add(saved);
-      return saved;
-    }
-    final index = controls.indexWhere((item) => item.id == control.id);
-    if (index >= 0) {
-      controls[index] = control;
-    } else {
-      controls.add(control);
-    }
-    return control;
-  }
-
-  @override
-  Future<void> deleteControl(int id) async {
-    controls.removeWhere((item) => item.id == id);
+  Future<void> deletePanelItem(int id) async {
+    panelItems.removeWhere((e) => e.id == id);
   }
 
   @override
@@ -249,10 +201,16 @@ class MemoryAppStore implements AppStore {
   }
 
   @override
+  Future<void> clearSnapshot() async {
+    snapshot = CachedSnapshot.empty;
+    lastSyncedAt = null;
+  }
+
+  @override
   Future<DateTime?> loadLastSyncedAt() async => lastSyncedAt;
 
   @override
-  Future<void> saveLastSyncedAt(DateTime time) async {
+  Future<void> saveLastSyncedAt(DateTime? time) async {
     lastSyncedAt = time;
   }
 }

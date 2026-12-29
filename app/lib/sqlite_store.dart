@@ -13,18 +13,19 @@ class SqliteAppStore implements AppStore {
   final String? _customPath;
   Future<Database>? _databaseFuture;
 
-  Future<Database> _db() {
-    return _databaseFuture ??= _open();
-  }
+  Future<Database> _db() => _databaseFuture ??= _open();
 
   Future<Database> _open() async {
     final path =
         _customPath ?? p.join(await getDatabasesPath(), 'ha_relay_app.db');
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onCreate: (db, version) async {
+        await _createV3Tables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -38,61 +39,82 @@ class SqliteAppStore implements AppStore {
             )
           ''');
         }
-      },
-      onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE connection (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            base_url TEXT NOT NULL,
-            username TEXT NOT NULL,
-            password TEXT NOT NULL DEFAULT '',
-            token TEXT NOT NULL
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE categories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-            sort_order INTEGER NOT NULL DEFAULT 0
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE controls (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            device_id TEXT NOT NULL,
-            entity_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
-            sort_order INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(device_id, entity_id)
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE cache_devices (
-            device_id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            online INTEGER NOT NULL,
-            last_seen_at TEXT
-          )
-        ''');
-        await db.execute('''
-          CREATE TABLE cache_entities (
-            device_id TEXT NOT NULL,
-            entity_id TEXT NOT NULL,
-            position INTEGER NOT NULL,
-            state_json TEXT NOT NULL,
-            PRIMARY KEY (device_id, entity_id)
-          )
-        ''');
+        if (oldVersion < 3) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS panel_items (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              device_id TEXT NOT NULL,
+              entity_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              sort_order INTEGER NOT NULL DEFAULT 0,
+              UNIQUE(device_id, entity_id)
+            )
+          ''');
+          final hasControls = await _tableExists(db, 'controls');
+          if (hasControls) {
+            await db.execute('''
+              INSERT OR IGNORE INTO panel_items(device_id, entity_id, title, sort_order)
+              SELECT device_id, entity_id, title, sort_order
+              FROM controls
+              ORDER BY sort_order ASC, id ASC
+            ''');
+          }
+        }
       },
     );
+  }
+
+  static Future<bool> _tableExists(Database db, String name) async {
+    final rows = await db.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+      [name],
+    );
+    return rows.isNotEmpty;
+  }
+
+  static Future<void> _createV3Tables(Database db) async {
+    await db.execute('''
+      CREATE TABLE connection (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        base_url TEXT NOT NULL,
+        username TEXT NOT NULL,
+        password TEXT NOT NULL DEFAULT '',
+        token TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE panel_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(device_id, entity_id)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE cache_devices (
+        device_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        online INTEGER NOT NULL,
+        last_seen_at TEXT
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE cache_entities (
+        device_id TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        state_json TEXT NOT NULL,
+        PRIMARY KEY (device_id, entity_id)
+      )
+    ''');
   }
 
   // ------------------------------------------------------------ connection
@@ -124,150 +146,118 @@ class SqliteAppStore implements AppStore {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  // --------------------------------------------------------- selected device
   @override
-  Future<DateTime?> loadLastSyncedAt() async {
+  Future<String?> loadSelectedDeviceId() async {
     final db = await _db();
     final rows = await db.query(
       'meta',
       columns: ['value'],
       where: 'key = ?',
-      whereArgs: ['last_synced_at'],
+      whereArgs: ['selected_device_id'],
       limit: 1,
     );
     if (rows.isEmpty) {
       return null;
     }
-    return DateTime.tryParse(rows.first['value'] as String? ?? '');
+    final value = (rows.first['value'] as String? ?? '').trim();
+    return value.isEmpty ? null : value;
   }
 
   @override
-  Future<void> saveLastSyncedAt(DateTime time) async {
+  Future<void> saveSelectedDeviceId(String? deviceId) async {
     final db = await _db();
+    if (deviceId == null || deviceId.trim().isEmpty) {
+      await db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['selected_device_id'],
+      );
+      return;
+    }
     await db.insert('meta', {
-      'key': 'last_synced_at',
-      'value': time.toIso8601String(),
+      'key': 'selected_device_id',
+      'value': deviceId.trim(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  // ------------------------------------------------------------- categories
-  static ControlCategory _categoryFromRow(Map<String, Object?> row) {
-    return ControlCategory(
-      id: row['id'] as int?,
-      name: row['name'] as String? ?? '',
-      sortOrder: row['sort_order'] as int? ?? 0,
-    );
-  }
-
-  @override
-  Future<List<ControlCategory>> listCategories() async {
-    final db = await _db();
-    final rows = await db.query(
-      'categories',
-      orderBy: 'sort_order ASC, id ASC',
-    );
-    return rows.map(_categoryFromRow).toList(growable: false);
-  }
-
-  @override
-  Future<ControlCategory> saveCategory(ControlCategory category) async {
-    final db = await _db();
-    final name = category.name.trim();
-    if (category.id == null) {
-      final id = await db.insert('categories', {
-        'name': name,
-        'sort_order': category.sortOrder,
-      });
-      return ControlCategory(id: id, name: name, sortOrder: category.sortOrder);
-    }
-    await db.update(
-      'categories',
-      {'name': name, 'sort_order': category.sortOrder},
-      where: 'id = ?',
-      whereArgs: [category.id],
-    );
-    return category.copyWith(name: name);
-  }
-
-  @override
-  Future<void> deleteCategory(int id) async {
-    final db = await _db();
-    await db.transaction((txn) async {
-      await txn.update(
-        'controls',
-        {'category_id': null},
-        where: 'category_id = ?',
-        whereArgs: [id],
-      );
-      await txn.delete('categories', where: 'id = ?', whereArgs: [id]);
-    });
-  }
-
-  // ---------------------------------------------------------------- controls
-  static CustomControl _controlFromRow(Map<String, Object?> row) {
-    final rawKind = row['kind'] as String? ?? '';
-    return CustomControl(
+  // ------------------------------------------------------------ panel items
+  static PanelItem _panelItemFromRow(Map<String, Object?> row) {
+    return PanelItem(
       id: row['id'] as int?,
       deviceId: row['device_id'] as String? ?? '',
       entityId: row['entity_id'] as String? ?? '',
       title: row['title'] as String? ?? '',
-      kind: rawKind == ControlKind.status.name
-          ? ControlKind.status
-          : ControlKind.toggle,
-      categoryId: row['category_id'] as int?,
       sortOrder: row['sort_order'] as int? ?? 0,
     );
   }
 
   @override
-  Future<List<CustomControl>> listControls() async {
+  Future<List<PanelItem>> listPanelItems({String? deviceId}) async {
     final db = await _db();
-    final rows = await db.query(
-      'controls',
-      orderBy: 'sort_order ASC, id ASC',
-    );
-    return rows.map(_controlFromRow).toList(growable: false);
+    final rows = deviceId == null
+        ? await db.query('panel_items', orderBy: 'sort_order ASC, id ASC')
+        : await db.query(
+            'panel_items',
+            where: 'device_id = ?',
+            whereArgs: [deviceId],
+            orderBy: 'sort_order ASC, id ASC',
+          );
+    return rows.map(_panelItemFromRow).toList(growable: false);
   }
 
   @override
-  Future<CustomControl> saveControl(CustomControl control) async {
+  Future<PanelItem> savePanelItem(PanelItem item) async {
     final db = await _db();
+    final title = item.title.trim();
     final values = {
-      'device_id': control.deviceId,
-      'entity_id': control.entityId,
-      'title': control.title,
-      'kind': control.kind.name,
-      'category_id': control.categoryId,
-      'sort_order': control.sortOrder,
+      'device_id': item.deviceId,
+      'entity_id': item.entityId,
+      'title': title,
+      'sort_order': item.sortOrder,
     };
-    if (control.id != null) {
+    if (item.id != null) {
       await db.update(
-        'controls',
+        'panel_items',
         values,
         where: 'id = ?',
-        whereArgs: [control.id],
+        whereArgs: [item.id],
       );
-      return control;
+      return item.copyWith(title: title);
     }
     final existing = await db.query(
-      'controls',
+      'panel_items',
       columns: ['id'],
       where: 'device_id = ? AND entity_id = ?',
-      whereArgs: [control.deviceId, control.entityId],
+      whereArgs: [item.deviceId, item.entityId],
       limit: 1,
     );
     if (existing.isNotEmpty) {
       final id = existing.first['id'] as int;
-      await db.update('controls', values, where: 'id = ?', whereArgs: [id]);
-      return control.copyWith(id: id);
+      await db.update('panel_items', values, where: 'id = ?', whereArgs: [id]);
+      return item.copyWith(id: id, title: title);
     }
-    final id = await db.insert('controls', values);
-    return control.copyWith(id: id);
+    final id = await db.insert('panel_items', values);
+    return item.copyWith(id: id, title: title);
   }
 
   @override
-  Future<void> deleteControl(int id) async {
+  Future<void> removePanelItem({
+    required String deviceId,
+    required String entityId,
+  }) async {
     final db = await _db();
-    await db.delete('controls', where: 'id = ?', whereArgs: [id]);
+    await db.delete(
+      'panel_items',
+      where: 'device_id = ? AND entity_id = ?',
+      whereArgs: [deviceId, entityId],
+    );
+  }
+
+  @override
+  Future<void> deletePanelItem(int id) async {
+    final db = await _db();
+    await db.delete('panel_items', where: 'id = ?', whereArgs: [id]);
   }
 
   // ------------------------------------------------------------------- cache
@@ -297,10 +287,11 @@ class SqliteAppStore implements AppStore {
           continue;
         }
         final entity = EntityState.fromJson(decoded);
-        entities.putIfAbsent(row['device_id'] as String? ?? '', () => [])
+        entities
+            .putIfAbsent(row['device_id'] as String? ?? '', () => [])
             .add(entity);
       } catch (_) {
-        // Ignore corrupt cache rows instead of failing the whole app start.
+        // Ignore malformed cache rows.
       }
     }
     return CachedSnapshot(devices: devices, entities: entities);
@@ -341,5 +332,52 @@ class SqliteAppStore implements AppStore {
         }
       }
     });
+  }
+
+  @override
+  Future<void> clearSnapshot() async {
+    final db = await _db();
+    await db.transaction((txn) async {
+      await txn.delete('cache_devices');
+      await txn.delete('cache_entities');
+      await txn.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['last_synced_at'],
+      );
+    });
+  }
+
+  @override
+  Future<DateTime?> loadLastSyncedAt() async {
+    final db = await _db();
+    final rows = await db.query(
+      'meta',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: ['last_synced_at'],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      return null;
+    }
+    return DateTime.tryParse(rows.first['value'] as String? ?? '');
+  }
+
+  @override
+  Future<void> saveLastSyncedAt(DateTime? time) async {
+    final db = await _db();
+    if (time == null) {
+      await db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['last_synced_at'],
+      );
+      return;
+    }
+    await db.insert('meta', {
+      'key': 'last_synced_at',
+      'value': time.toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 }

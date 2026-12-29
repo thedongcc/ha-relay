@@ -1,4 +1,134 @@
-// Data model and error types shared by the REST client and the UI.
+// Data model, entity capability auto-matching, and error types.
+
+import 'package:flutter/material.dart';
+
+/// Entity domains that support direct on/off toggle control.
+const Set<String> kToggleDomains = {
+  'light',
+  'switch',
+  'fan',
+  'input_boolean',
+  'automation',
+  'humidifier',
+};
+
+/// Automatically inferred widget capability for an entity on the panel.
+enum ControlKind { toggle, status }
+
+String entityDomain(String entityId) {
+  final dot = entityId.indexOf('.');
+  return dot > 0 ? entityId.substring(0, dot) : entityId;
+}
+
+bool isToggleEntity(String entityId) =>
+    kToggleDomains.contains(entityDomain(entityId));
+
+/// Automatically matches an entity to either a switch control or status display
+/// based on its Home Assistant domain, removing the need for manual choice.
+ControlKind inferControlKind(String entityId) =>
+    isToggleEntity(entityId) ? ControlKind.toggle : ControlKind.status;
+
+String entityDomainLabel(String domain) {
+  switch (domain) {
+    case 'light':
+      return '灯光';
+    case 'switch':
+      return '开关';
+    case 'fan':
+      return '风扇';
+    case 'input_boolean':
+      return '虚拟开关';
+    case 'automation':
+      return '自动化';
+    case 'humidifier':
+      return '加湿器';
+    case 'sensor':
+      return '传感器';
+    case 'binary_sensor':
+      return '二值传感';
+    case 'climate':
+      return '温控空调';
+    case 'weather':
+      return '天气';
+    case 'cover':
+      return '窗帘门窗';
+    case 'lock':
+      return '门锁';
+    case 'camera':
+      return '摄像机';
+    case 'person':
+    case 'device_tracker':
+      return '人员位置';
+    default:
+      return domain;
+  }
+}
+
+String entityStateLabel(EntityState? state) {
+  if (state == null) {
+    return '状态未知';
+  }
+  switch (state.state) {
+    case 'on':
+      return '已开启';
+    case 'off':
+      return '已关闭';
+    case 'unavailable':
+      return '不可用';
+    case 'unknown':
+      return '未知';
+    default:
+      final unit = state.unit;
+      return unit != null && unit.isNotEmpty
+          ? '${state.state}$unit'
+          : state.state;
+  }
+}
+
+IconData domainIcon(String domain) {
+  switch (domain) {
+    case 'light':
+      return Icons.wb_incandescent_outlined;
+    case 'switch':
+      return Icons.power_settings_new_rounded;
+    case 'fan':
+      return Icons.mode_fan_off_outlined;
+    case 'input_boolean':
+      return Icons.tune_rounded;
+    case 'automation':
+      return Icons.auto_awesome_outlined;
+    case 'humidifier':
+      return Icons.water_drop_outlined;
+    case 'sensor':
+    case 'binary_sensor':
+      return Icons.sensors_rounded;
+    case 'climate':
+      return Icons.thermostat_rounded;
+    case 'weather':
+      return Icons.wb_cloudy_outlined;
+    case 'cover':
+      return Icons.blinds_outlined;
+    case 'lock':
+      return Icons.lock_outline_rounded;
+    case 'camera':
+      return Icons.videocam_outlined;
+    case 'person':
+    case 'device_tracker':
+      return Icons.person_pin_circle_outlined;
+    default:
+      return Icons.widgets_outlined;
+  }
+}
+
+String defaultEntityTitle(String entityId, [EntityState? state]) {
+  final friendly = state?.friendlyName;
+  if (friendly != null && friendly.trim().isNotEmpty) {
+    return friendly.trim();
+  }
+  final dot = entityId.indexOf('.');
+  final objectId = dot >= 0 ? entityId.substring(dot + 1) : entityId;
+  return objectId.replaceAll('_', ' ');
+}
 
 class RelayApiException implements Exception {
   const RelayApiException({
