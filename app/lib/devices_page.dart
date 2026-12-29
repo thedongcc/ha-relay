@@ -10,10 +10,15 @@ class DevicesPage extends StatefulWidget {
     super.key,
     required this.api,
     required this.initialListing,
+    this.autoRefreshInterval = defaultAutoRefreshInterval,
   });
+
+  static const Duration defaultAutoRefreshInterval = Duration(seconds: 10);
 
   final RelayApiClient api;
   final DeviceListing initialListing;
+  /// Set to null to disable polling (for example in widget tests).
+  final Duration? autoRefreshInterval;
 
   @override
   State<DevicesPage> createState() => _DevicesPageState();
@@ -35,13 +40,17 @@ class _FailedCommand {
   final String message;
 }
 
-class _DevicesPageState extends State<DevicesPage> {
+class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   late RelayUser _user;
   late List<RelayDevice> _devices;
   final Map<String, EntityState> _states = {};
   final Set<String> _busyEntities = {};
   final Set<String> _loadingEntities = {};
+  Timer? _autoRefreshTimer;
+  DateTime? _lastSyncedAt;
   bool _refreshing = false;
+  bool _autoRefreshEnabled = true;
+  bool _paused = false;
   String? _listError;
   _FailedCommand? _lastFailed;
 
@@ -49,25 +58,104 @@ class _DevicesPageState extends State<DevicesPage> {
 
   String _stateKey(String deviceId, String entityId) => '$deviceId|$entityId';
 
+  bool get _autoRefreshAvailable {
+    final interval = widget.autoRefreshInterval;
+    return interval != null && interval > Duration.zero;
+  }
+
+  int get _onlineDeviceCount => _devices.where((device) => device.online).length;
+
+  String _clockLabel(DateTime time) {
+    String twoDigits(int value) => value.toString().padLeft(2, '0');
+    return '${twoDigits(time.hour)}:${twoDigits(time.minute)}:${twoDigits(time.second)}';
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _user = widget.initialListing.user;
     _devices = widget.initialListing.devices;
+    _scheduleAutoRefreshTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        unawaited(_loadAllStates());
+        unawaited(_loadInitialStates());
       }
     });
   }
 
-  Future<void> _refresh() async {
+  @override
+  void dispose() {
+    _autoRefreshTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final paused = state != AppLifecycleState.resumed;
+    if (paused == _paused) {
+      return;
+    }
+    _paused = paused;
+    if (paused) {
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    } else if (_autoRefreshEnabled) {
+      _scheduleAutoRefreshTimer();
+      unawaited(_refresh(automatic: true));
+    }
+  }
+
+  void _scheduleAutoRefreshTimer() {
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
+    final interval = widget.autoRefreshInterval;
+    if (!_autoRefreshEnabled ||
+        _paused ||
+        interval == null ||
+        interval <= Duration.zero) {
+      return;
+    }
+    _autoRefreshTimer = Timer.periodic(interval, (_) {
+      if (mounted) {
+        unawaited(_refresh(automatic: true));
+      }
+    });
+  }
+
+  void _toggleAutoRefresh(bool enabled) {
+    if (!_autoRefreshAvailable) {
+      return;
+    }
+    setState(() => _autoRefreshEnabled = enabled);
+    if (enabled) {
+      _scheduleAutoRefreshTimer();
+      if (!_paused) {
+        unawaited(_refresh(automatic: true));
+      }
+    } else {
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    }
+  }
+
+  Future<void> _loadInitialStates() async {
+    await _loadAllStates();
+    if (mounted) {
+      setState(() => _lastSyncedAt = DateTime.now());
+    }
+  }
+
+  Future<void> _refresh({bool automatic = false}) async {
     if (_refreshing) {
       return;
     }
     setState(() {
       _refreshing = true;
-      _listError = null;
+      if (!automatic) {
+        _listError = null;
+      }
     });
     try {
       final listing = await _api.listDevices();
@@ -77,34 +165,48 @@ class _DevicesPageState extends State<DevicesPage> {
       setState(() {
         _user = listing.user;
         _devices = listing.devices;
-        _refreshing = false;
-        _lastFailed = null;
+        _listError = null;
+        if (!automatic) {
+          _lastFailed = null;
+        }
       });
-      await _loadAllStates();
+      await _loadAllStates(silent: automatic);
+      if (mounted) {
+        setState(() => _lastSyncedAt = DateTime.now());
+      }
     } catch (error) {
       if (!mounted) {
         return;
       }
       setState(() {
-        _refreshing = false;
         _listError = _describe(error);
       });
+    } finally {
+      if (mounted) {
+        setState(() => _refreshing = false);
+      }
     }
   }
 
-  Future<void> _loadAllStates() async {
+  Future<void> _loadAllStates({bool silent = false}) async {
     final tasks = <Future<void>>[];
     for (final device in _devices) {
       if (device.online) {
         for (final entityId in device.allowedEntities.toSet()) {
-          tasks.add(_loadState(device.deviceId, entityId));
+          tasks.add(
+            _loadState(device.deviceId, entityId, quiet: silent),
+          );
         }
       }
     }
     await Future.wait(tasks);
   }
 
-  Future<void> _loadState(String deviceId, String entityId) async {
+  Future<void> _loadState(
+    String deviceId,
+    String entityId, {
+    bool quiet = false,
+  }) async {
     final key = _stateKey(deviceId, entityId);
     if (_loadingEntities.contains(key) || _busyEntities.contains(key)) {
       return;
@@ -121,7 +223,12 @@ class _DevicesPageState extends State<DevicesPage> {
       }
       setState(() => _states[key] = state);
     } catch (error) {
-      _handleFailure(error, deviceId: deviceId, entityId: entityId);
+      _handleFailure(
+        error,
+        deviceId: deviceId,
+        entityId: entityId,
+        quiet: quiet,
+      );
     } finally {
       if (mounted) {
         setState(() => _loadingEntities.remove(key));
@@ -209,6 +316,7 @@ class _DevicesPageState extends State<DevicesPage> {
     required String entityId,
     String? action,
     String? requestId,
+    bool quiet = false,
   }) {
     if (!mounted) {
       return;
@@ -243,8 +351,13 @@ class _DevicesPageState extends State<DevicesPage> {
           message: message,
         );
       }
+      if (quiet) {
+        _listError = message;
+      }
     });
-    _showSnack(code == 'unknown_error' ? message : '$message（$code）');
+    if (!quiet) {
+      _showSnack(code == 'unknown_error' ? message : '$message（$code）');
+    }
   }
 
   String _describe(Object error) {
@@ -328,7 +441,7 @@ class _DevicesPageState extends State<DevicesPage> {
               : const SizedBox(height: 2.5),
         ),
       ),
-      body: RefreshIndicator(onRefresh: _refresh, child: _buildBody()),
+      body: RefreshIndicator(onRefresh: () => _refresh(), child: _buildBody()),
     );
   }
 
@@ -391,6 +504,8 @@ class _DevicesPageState extends State<DevicesPage> {
           _buildRetryBanner(_lastFailed!),
           const SizedBox(height: 10),
         ],
+        _buildSyncSummary(),
+        const SizedBox(height: 12),
         if (_quickDemoLight != null) ...[
           _buildQuickDemo(_quickDemoLight!),
           const SizedBox(height: 12),
@@ -416,6 +531,95 @@ class _DevicesPageState extends State<DevicesPage> {
       }
     }
     return null;
+  }
+
+  Widget _buildSyncSummary() {
+    final interval = widget.autoRefreshInterval;
+    final available = _autoRefreshAvailable;
+    final enabled = available && _autoRefreshEnabled;
+    final syncedAt = _lastSyncedAt;
+    final syncLabel = _refreshing
+        ? '正在同步设备状态…'
+        : syncedAt == null
+        ? '等待首次同步…'
+        : '最近同步 ${_clockLabel(syncedAt)}';
+    final autoLabel = !available
+        ? '自动刷新未启用'
+        : !_autoRefreshEnabled
+        ? '自动刷新已暂停'
+        : '每 ${interval!.inSeconds} 秒自动刷新';
+
+    return Container(
+      key: const Key('sync-summary-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE3E9F1)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: const Color(0xFFEAF2FF),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(
+              _refreshing ? Icons.sync_rounded : Icons.cloud_done_outlined,
+              color: const Color(0xFF2563EB),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '在线设备 $_onlineDeviceCount / ${_devices.length}',
+                  key: const Key('online-device-summary'),
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF10233F),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  syncLabel,
+                  key: const Key('last-sync-label'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF475569),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  autoLabel,
+                  key: const Key('auto-refresh-label'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF7C8BA1),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: const Key('auto-refresh-switch'),
+            value: enabled,
+            onChanged: available ? _toggleAutoRefresh : null,
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildQuickDemo(({RelayDevice device, String entityId}) target) {

@@ -32,7 +32,7 @@
 | 离线、超时、重复请求、重连等基本错误路径 | 已通过服务器测试（离线/超时/幂等/设备重连替换） |
 | 真实 HAOS 加载项只调用本机 HA API | 加载项逻辑通过端到端测试（用假 HA API 代替真实 Core）；真实 HAOS 安装尚待现场验收 |
 | 服务器网页显示在线设备 | 已实现只读监控台；21 个服务器测试通过；中继 + 模拟设备用无头浏览器实测显示总数 2、在线 1、离线 1，截图在 [docs/images/dashboard.png](images/dashboard.png) |
-| Android 可运行、可一键开关灯 | Flutter 静态检查、16 个测试通过；构建了 `1.1.1+3` debug APK；真机/模拟器中的页面操作待现场验收 |
+| Android 可运行、可一键开关灯 | Flutter 静态检查、19 个测试通过；构建了 `1.2.0+4` debug APK；真机/模拟器中的页面操作待现场验收 |
 | HAOS 可直接从 GitHub 安装/更新 | 已提供根级加载项、仓库清单、版本化 `config.yaml` 和 GitHub Actions 镜像构建；真实 HAOS 安装与更新按钮待现场验收 |
 | 服务器可上云 | GitHub Actions 自动测试、构建并推送 GHCR 服务器镜像；Ubuntu 24.04 首次配置脚本、一条命令更新与失败回滚；真实服务器 Compose/Caddy/TLS 待现场验收 |
 
@@ -150,9 +150,9 @@ App → 中继（REST，`POST /api/v1/devices/{device_id}/commands`）：
 - 三端代码：Flutter App、服务器中继、HAOS 加载项；公开 GitHub 仓库与 Actions 加载项镜像流水线。
 - 协议 v1：鉴权、用户-设备权限、实体/动作白名单、请求关联、短时幂等、超时、离线、设备重连替换、心跳。
 - 服务器只读网页监控台：设备总数/在线/离线、设备在线状态和心跳；管理员令牌保护。
-- App 的一键示例灯按钮与实体/设备列表；本地模拟器、21 个 Python 测试、16 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
+- App 的一键示例灯按钮与实体/设备列表；设备页每 10 秒自动刷新状态并显示在线设备数/最近同步时间，可暂停、前后台自动启停；本地模拟器、21 个 Python 测试、19 个 Flutter 测试；本机双设备冒烟；可安装的 debug APK。
 - Docker/Compose/Caddy 部署脚本和使用说明：GHCR 服务器镜像流水线、Ubuntu 24.04 首次配置脚本、一条命令更新与失败回滚。
-- 远端验证：加载项 Actions 流水线（run `52261822532`）全绿并发布 `0.2.0` 多架构镜像；Android Actions 流水线（run `52262554455`）全绿并发布 `app-v1.1.0` Release 附件；服务器 Actions 流水线（run `52268133984`）全绿，发布 `ghcr.io/thedongcc/ha-relay:1.0.0` 与 `:latest`，并在 runner 上真实启动容器通过健康检查和管理员总览冒烟，两个 tag 均可匿名从 GHCR 拉取。
+- 远端验证：加载项 Actions 流水线（run `52261822532`）全绿并发布 `0.2.0` 多架构镜像；Android Actions 流水线 run `52274986237` 全绿并发布 `app-v1.1.1`（16 个 Flutter 测试；固定更新签名，首次从早期 run `52262554455` 发布的 `app-v1.1.0` 升级需卸载一次）；服务器 Actions 流水线（run `52268133984`）全绿，发布 `ghcr.io/thedongcc/ha-relay:1.0.0` 与 `:latest`，并在 runner 上真实启动容器通过健康检查和管理员总览冒烟，两个 tag 均可匿名从 GHCR 拉取。
 
 **退出条件**：本机全流程可跑通，相关自动化测试通过，文档能指导另一人本地启动。  
 **未完成项**：真实 HAOS 通过 GitHub 仓库安装及点击更新验收、真实 Android 真机验收、Ubuntu 24.04 服务器上的完整 Compose/Caddy/公网 TLS 验收；这些需要在真实环境执行（服务器镜像容器冒烟由 GitHub Actions 完成）。

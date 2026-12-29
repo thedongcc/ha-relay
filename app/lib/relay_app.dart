@@ -13,11 +13,14 @@ class RelayApp extends StatelessWidget {
     this.initialBaseUrl = 'http://10.0.2.2:8080',
     this.initialToken = '',
     this.apiFactory,
+    this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
   final String initialBaseUrl;
   final String initialToken;
   final RelayApiFactory? apiFactory;
+  /// Polling interval for the device list; null disables automatic refresh.
+  final Duration? autoRefreshInterval;
 
   @override
   Widget build(BuildContext context) {
@@ -78,6 +81,7 @@ class RelayApp extends StatelessWidget {
         initialBaseUrl: initialBaseUrl,
         initialToken: initialToken,
         apiFactory: apiFactory,
+        autoRefreshInterval: autoRefreshInterval,
       ),
     );
   }
@@ -89,11 +93,13 @@ class ConnectPage extends StatefulWidget {
     required this.initialBaseUrl,
     required this.initialToken,
     this.apiFactory,
+    this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
   final String initialBaseUrl;
   final String initialToken;
   final RelayApiFactory? apiFactory;
+  final Duration? autoRefreshInterval;
 
   @override
   State<ConnectPage> createState() => _ConnectPageState();
@@ -164,7 +170,11 @@ class _ConnectPageState extends State<ConnectPage> {
       setState(() => _connecting = false);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => DevicesPage(api: api, initialListing: listing),
+          builder: (_) => DevicesPage(
+            api: api,
+            initialListing: listing,
+            autoRefreshInterval: widget.autoRefreshInterval,
+          ),
         ),
       );
       api.close();

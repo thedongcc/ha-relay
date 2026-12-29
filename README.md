@@ -23,10 +23,10 @@
 | 中继服务器 | [server/](server/) | aiohttp + SQLite；用户 token 与设备 token 分离；用户-设备权限；设备在线表；请求/响应关联；超时；短时幂等；白名单；健康检查；Dockerfile |
 | 服务器网页监控台 | [dashboard.html](server/relay/dashboard.html) | `/` 设备总览：设备总数、在线/离线数量、在线率、最近心跳、已在线时长、最后在线、允许的实体、搜索和状态筛选、每 5 秒自动刷新 |
 | HAOS 加载项 | [ha_relay_bridge/](ha_relay_bridge/) | 仓库根级加载项；读取 HA 配置；WSS 长连接；心跳；并发请求；指数退避重连；调用 Supervisor 注入的本机 HA API |
-| Android App | [app/](app/) | Flutter；连接页、设备/实体状态、**“快捷示例 · 一键开关灯”按钮**、实体开关、刷新、加载/离线/错误/重试状态 |
+| Android App | [app/](app/) | Flutter；连接页、在线设备/最近同步概览、每 10 秒自动刷新（可暂停、前后台自动启停）、设备/实体状态、**“快捷示例 · 一键开关灯”按钮**、实体开关、手动刷新、加载/离线/错误/重试状态 |
 | 加载项自动构建 | [.github/workflows/build-addon.yml](.github/workflows/build-addon.yml) | 推送改动后由 GitHub Actions 构建 amd64/aarch64 镜像，推送到 `ghcr.io/thedongcc/ha-relay-bridge` 并发布多架构 manifest |
 | 服务器镜像自动构建 | [.github/workflows/build-server.yml](.github/workflows/build-server.yml) | 自动跑 21 个 Python 测试，构建并冒烟测试中继容器，推送 `ghcr.io/thedongcc/ha-relay:版本号` 与 `:latest` 到 GHCR |
-| Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并用固定的更新密钥签名，再按 `pubspec.yaml` 版本发布到 GitHub Release（例如 `app-v1.1.1`） |
+| Android 自动构建 | [.github/workflows/build-app.yml](.github/workflows/build-app.yml) | 推送 App 改动后由 GitHub Actions 跑静态检查与测试、构建 debug APK，并用固定的更新密钥签名，再按 `pubspec.yaml` 版本发布到 GitHub Release（例如 `app-v1.2.0`） |
 | 服务器部署 | [docker-compose.yml](docker-compose.yml)、[scripts/setup-server.sh](scripts/setup-server.sh)、[scripts/update-server.sh](scripts/update-server.sh)、[scripts/reset-server.sh](scripts/reset-server.sh) | 服务器只拉 GHCR 镜像不本地编译；Caddy 自动 HTTPS/WSS；首次生成强随机令牌；一条命令更新，启动或健康检查失败自动回滚镜像；配置填错可一条命令清空重来 |
 | 模拟与测试 | [server/demo/](server/demo/)、[server/tests/](server/tests/)、[app/test/](app/test/) | 本地模拟 HAOS 设备；真实加载项代码 + 假 HA API 的端到端测试；Flutter 单元/组件测试 |
 
@@ -155,13 +155,14 @@ python demo/sim_ha.py --device-id ha_demo_002 --device-token demo-device-token-0
 
 ### 3.4 安装 Android App、命令行更新并一键开关灯
 
-- 从 [Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`。当前 App 版本 `1.1.1+3`，Android 7.0+，debug 构建约 137 MB。固定下载地址：`https://github.com/thedongcc/ha-relay/releases/latest/download/ha-relay-app-debug.apk`。
+- 从 [Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`。当前 App 版本 `1.2.0+4`，Android 7.0+，debug 构建约 137 MB。固定下载地址：`https://github.com/thedongcc/ha-relay/releases/latest/download/ha-relay-app-debug.apk`。
 - 安装后在连接页填写：
   - Android 模拟器：`http://10.0.2.2:8080`
   - USB 真机可先执行 `adb reverse tcp:8080 tcp:8080`，再填 `http://127.0.0.1:8080`
   - 局域网真机：填服务器的局域网 IP，例如 `http://192.168.1.10:8080`，并保证电脑防火墙放行 8080
   - 用户 token：`demo-user-token-2026`
 - 连接成功后，首页顶部有 **“快捷示例 · 一键开关灯”** 卡片。点击按钮，App 会向允许列表中第一盏在线设备的灯发送 `light.turn_on` 或 `light.turn_off`，并刷新实体状态。演示数据里是 `light.demo_kitchen`；正式部署时会自动用你自己白名单里的第一盏 `light.*`。
+- **自动刷新**：设备页顶部会显示“在线设备 x / y”、最近同步时间和“每 10 秒自动刷新”。默认每 10 秒重新获取设备在线状态与已授权实体状态，只发送只读请求，不会操作设备；卡片右侧开关可暂停/恢复自动刷新。App 切到后台会自动停止轮询，回到前台会立即同步一次并恢复计时。自动刷新失败时保留上次状态并显示可重试的提示。
 - 下方设备列表中的实体卡片也支持开关灯/开关和刷新状态。连接页的服务器地址和用户令牌输入框均为**普通键盘明文显示**，连接页会说明这一点；令牌只保存在本次运行内存中，不写入磁盘，重启后需要重新输入。
 - **超时提示**：中继等待设备默认 15 秒，App 的 HTTP 超时为 30 秒。正常情况下设备超时会先收到中继返回的可重试 `device_timeout`；若网络丢包、地址不可达或服务器未响应，App 在 30 秒后才显示 `client_timeout`，消息会带上实际等待秒数、所填服务器地址和排查建议。先确认手机浏览器能打开 `https://你的域名/healthz`，并检查手机网络。
 
@@ -204,7 +205,7 @@ Debug 构建允许本地明文 HTTP；公开发布必须使用 HTTPS/WSS。不�
 # 服务器：21 个测试
 cd server && python -m unittest discover -s tests -v
 
-# Flutter：静态检查 + 16 个测试
+# Flutter：静态检查 + 19 个测试
 cd app && flutter analyze && flutter test
 ```
 
@@ -409,7 +410,7 @@ ha-relay-demo/
 - 服务器镜像：GitHub Actions run [`52268133984`](https://github.com/thedongcc/ha-relay/actions/runs/52268133984) 全绿 —— Python 3.12 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:1.0.0` / `:latest`、在 Actions runner 上真实启动容器并做 `/healthz` 与管理员总览冒烟测试（`version: 1.0.0`、`total_devices: 2`）。从 GHCR **匿名**拉取两个 tag 均返回 HTTP 200（OCI manifest digest `sha256:ce8b4e58bbb21be50ac74b0dd47e6d43d0ae7d0691936ab343ac7ff0d372cec0`，10 层）。
 - 服务器部署脚本：在本地用模拟 `docker` 命令验证了 `setup-server.sh`（含 `--no-start`）生成配置、校验实体、随机令牌、权限和后续更新调用；三个脚本均通过 `bash -n` 语法检查。`update-server.sh` 覆盖了正常更新、`compose up` 直接失败时打印日志并回滚、健康检查超时回滚等路径；`reset-server.sh` 验证了带 `--yes`/`--no-start` 的清理、参数校验与重新配置流程。真实 Docker 拉取与更新由用户服务器现场验收中，首次发现的 `compose up` 提前退出问题已通过上述修复覆盖。
 - 无头浏览器实测：中继 + 1 台模拟 HAOS 在线时，`http://127.0.0.1:18081/` 登录后显示 **总数 2、在线 1、离线 1**，设备卡展示心跳/时间/实体；截图已保存至 [docs/images/dashboard.png](docs/images/dashboard.png)。
-- Flutter：`flutter analyze` 无问题，**14 个测试通过**（包含新的一键示例灯组件行为测试）。
+- Flutter：`flutter analyze` 无问题，**19 个测试通过**（包含一键示例灯组件、普通明文键盘、30 秒默认超时余量，以及自动刷新、暂停/恢复、前后台切换和刷新失败保留状态的测试）。
 - 加载项镜像：GitHub Actions run `52261822532` 全部成功（prepare、amd64、aarch64、multi-arch manifest）；从 GHCR **匿名**拉取 `ghcr.io/thedongcc/ha-relay-bridge:0.2.0` manifest 返回 HTTP 200，包含 `linux/amd64` 和 `linux/arm64`。
-- Android APK：GitHub Actions run `52262554455` 全部成功（Flutter 3.38.5、Temurin Java 17），已发布到 [Release app-v1.1.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.1.0)；下载后的 APK 与 Release 附件 SHA-256 一致：`4d18e2b876877ad17773554d2a84dd038468b869894053a116cf16226f76dfb9`。`aapt2 dump badging` 确认包名 `com.harelay.ha_relay_app`、版本名 `1.1.0`、版本号 `2`、targetSdk 36、`INTERNET` 权限；`apksigner verify` 通过（Android Debug 证书）。
+- Android APK：GitHub Actions run [`52274986237`](https://github.com/thedongcc/ha-relay/actions/runs/52274986237) 全部成功（Flutter 3.38.5、Temurin Java 17），已发布到 [Release app-v1.1.1](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.1.1)；下载后的 APK 与 Release 附件 SHA-256 一致：`755954c59182bd8e1d8c5ca07d4c383e6a5388e8a8f400932ff406e386be1ea4`。`aapt2 dump badging` 确认包名 `com.harelay.ha_relay_app`、版本名 `1.1.1`、版本号 `3`、targetSdk 36、`INTERNET` 权限；`apksigner verify` 通过（v2/v3），签名证书 SHA-256 为 `46332462b629d5bc119a876f81c6b566a605349ecb99f858444434df22ef99cb`（固定更新密钥，不是旧版 `1.1.0` 的一次性调试证书）。首次从旧 `app-v1.1.0` 升级需按上文卸载一次，之后可直接覆盖安装。
 - 尚未真实验收：真实 HAOS 添加仓库后安装及点击“更新”、真实 Android 设备页面、完整 Compose/Caddy 公网 TLS。服务器镜像本身由 GitHub Actions 实际构建、启动并做健康/管理 API 冒烟测试。

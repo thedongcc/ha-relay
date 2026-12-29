@@ -71,6 +71,7 @@ class _FakeRelayApi implements RelayApiClient {
   final Map<String, EntityState> states;
   int failFirstCommands;
   Object? listError;
+  Object? stateReadError;
 
   @override
   String baseUrl = '';
@@ -108,6 +109,10 @@ class _FakeRelayApi implements RelayApiClient {
     final key = '$deviceId|$entityId';
     final current = states[key]!;
     if (action == 'state.get') {
+      final error = stateReadError;
+      if (error != null) {
+        throw error;
+      }
       return current;
     }
     if (failFirstCommands > 0) {
@@ -147,10 +152,15 @@ void _usePhoneSurface(WidgetTester tester) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
-Widget _appWith(_FakeRelayApi fake, {String token = ''}) {
+Widget _appWith(
+  _FakeRelayApi fake, {
+  String token = '',
+  Duration? autoRefreshInterval,
+}) {
   return RelayApp(
     initialBaseUrl: 'https://relay.example.com',
     initialToken: token,
+    autoRefreshInterval: autoRefreshInterval,
     apiFactory: (baseUrl, incomingToken) {
       fake.baseUrl = baseUrl;
       fake.token = incomingToken;
@@ -434,6 +444,124 @@ void main() {
 
     expect(find.byKey(const Key('list-error-banner')), findsNothing);
     expect(find.text('我的家'), findsOneWidget);
+  });
+
+  testWidgets('同步概览显示在线设备，自动刷新可按开关暂停和恢复', (tester) async {
+    _usePhoneSurface(tester);
+    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
+    await tester.pumpWidget(
+      _appWith(
+        fake,
+        token: 'demo-token',
+        autoRefreshInterval: const Duration(seconds: 10),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('connect-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sync-summary-card')), findsOneWidget);
+    expect(find.text('在线设备 1 / 2'), findsOneWidget);
+    expect(find.text('每 10 秒自动刷新'), findsOneWidget);
+    expect(find.textContaining('最近同步 '), findsOneWidget);
+
+    final initialReads = fake.calls
+        .where((call) => call.action == 'state.get')
+        .length;
+    expect(initialReads, 3);
+
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(
+      fake.calls.where((call) => call.action == 'state.get').length,
+      initialReads + 3,
+    );
+    expect(
+      fake.calls.where((call) => call.action != 'state.get'),
+      isEmpty,
+      reason: '自动刷新只能读取状态，不能操作设备',
+    );
+
+    await tester.tap(find.byKey(const Key('auto-refresh-switch')));
+    await tester.pumpAndSettle();
+    expect(find.text('自动刷新已暂停'), findsOneWidget);
+    final pausedCount = fake.calls.length;
+
+    await tester.pump(const Duration(seconds: 21));
+    await tester.pumpAndSettle();
+    expect(fake.calls.length, pausedCount, reason: '暂停后不应继续轮询');
+
+    await tester.tap(find.byKey(const Key('auto-refresh-switch')));
+    await tester.pumpAndSettle();
+    expect(find.text('每 10 秒自动刷新'), findsOneWidget);
+    expect(fake.calls.length, pausedCount + 3);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('自动刷新遇到状态读取失败时显示提示且不清空已有状态', (tester) async {
+    _usePhoneSurface(tester);
+    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
+    await tester.pumpWidget(
+      _appWith(
+        fake,
+        token: 'demo-token',
+        autoRefreshInterval: const Duration(seconds: 10),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('connect-button')));
+    await tester.pumpAndSettle();
+
+    fake.stateReadError = const RelayApiException(
+      code: 'network_error',
+      message: '自动刷新暂时失败',
+      statusCode: 503,
+    );
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('list-error-banner')), findsOneWidget);
+    expect(find.textContaining('刷新失败：自动刷新暂时失败'), findsOneWidget);
+    expect(find.text('light.kitchen · 已关闭'), findsOneWidget);
+    expect(find.text('在线设备 1 / 2'), findsOneWidget);
+
+    fake.stateReadError = null;
+    await tester.tap(find.widgetWithText(TextButton, '重试'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('list-error-banner')), findsNothing);
+    expect(find.text('light.kitchen · 已关闭'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('App 暂停时停止自动刷新，恢复前台后立即同步', (tester) async {
+    _usePhoneSurface(tester);
+    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
+    await tester.pumpWidget(
+      _appWith(
+        fake,
+        token: 'demo-token',
+        autoRefreshInterval: const Duration(seconds: 10),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('connect-button')));
+    await tester.pumpAndSettle();
+
+    final beforePause = fake.calls.length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 21));
+    await tester.pumpAndSettle();
+    expect(fake.calls.length, beforePause, reason: '后台不应继续轮询服务器');
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(fake.calls.length, beforePause + 3, reason: '回到前台应立即同步一次');
+
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('EntityTile 对离线设备禁用控制，传感器不显示开关', (tester) async {
