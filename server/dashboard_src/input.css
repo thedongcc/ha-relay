@@ -1,0 +1,147 @@
+@import "tailwindcss";
+@source "../relay/dashboard.html";
+
+@theme {
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.bg-mesh {
+  background:
+    radial-gradient(900px 460px at 8% -8%, rgba(59, 130, 246, 0.16), transparent 62%),
+    radial-gradient(760px 380px at 98% 6%, rgba(99, 102, 241, 0.12), transparent 60%),
+    radial-gradient(700px 420px at 50% 110%, rgba(16, 185, 129, 0.08), transparent 60%),
+    #f4f6fb;
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Dynamic state classes toggled by the dashboard script */
+.sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.82);
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.sync-chip.is-online {
+  color: #047857;
+  border-color: #bbf7d0;
+  background: #ecfdf5;
+}
+.sync-chip.is-online .sync-dot {
+  background: #10b981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.14);
+}
+.sync-chip.is-offline {
+  color: #b45309;
+  border-color: #fed7aa;
+  background: #fff7ed;
+}
+.sync-chip.is-offline .sync-dot {
+  background: #f59e0b;
+}
+.sync-chip.is-loading .sync-dot {
+  background: #2563eb;
+  animation: pulse 1.15s ease-in-out infinite;
+}
+
+.filter-button.is-active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+}
+
+.device-card.is-offline {
+  background: #fbfcfe;
+}
+.device-card.is-offline .device-icon {
+  color: #94a3b8;
+  background: #f1f5f9;
+}
+.device-card.is-offline .device-name {
+  color: #475569;
+}
+
+.status-pill.is-online {
+  color: #047857;
+  background: #ecfdf5;
+}
+.status-pill.is-offline {
+  color: #64748b;
+  background: #f1f5f9;
+}
+.status-pill.is-online .status-dot {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+}
+.status-pill.is-offline .status-dot {
+  background: #94a3b8;
+}
+
+.is-spinning svg {
+  animation: spin 0.9s linear infinite;
+}
+.spinner {
+  width: 26px;
+  height: 26px;
+  border: 3px solid #dbeafe;
+  border-top-color: #2563eb;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

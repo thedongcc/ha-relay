@@ -5,4 +5,4 @@ Assistant OS add-ons.  Each HAOS device keeps one outbound WebSocket to this
 server; the Android app talks to the server over authenticated HTTPS REST.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

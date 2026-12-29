@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flex_color_scheme/flex_color_scheme.dart';
 import 'package:flutter/material.dart';
 
 import 'devices_page.dart';
@@ -43,29 +44,37 @@ class RelayApp extends StatelessWidget {
 }
 
 ThemeData _buildTheme() {
-  final colorScheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xFF2563EB),
-    brightness: Brightness.light,
-  );
-  return ThemeData(
+  final base = FlexThemeData.light(
+    scheme: FlexScheme.shadBlue,
     useMaterial3: true,
-    colorScheme: colorScheme,
-    scaffoldBackgroundColor: const Color(0xFFF4F7FB),
+    surfaceMode: FlexSurfaceMode.levelSurfacesLowScaffold,
+    blendLevel: 7,
+    visualDensity: FlexColorScheme.comfortablePlatformDensity,
+  );
+  final scheme = base.colorScheme;
+  return base.copyWith(
+    scaffoldBackgroundColor: const Color(0xFFF4F6FB),
+    textTheme: base.textTheme.apply(
+      bodyColor: const Color(0xFF0F172A),
+      displayColor: const Color(0xFF0F172A),
+    ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: Colors.white,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      prefixIconColor: const Color(0xFF64748B),
+      hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFFD6DEE8)),
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFFD6DEE8)),
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.8),
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: scheme.primary, width: 1.8),
       ),
     ),
     cardTheme: CardThemeData(
@@ -73,18 +82,50 @@ ThemeData _buildTheme() {
       color: Colors.white,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: Color(0xFFE3E9F1)),
+        borderRadius: BorderRadius.circular(22),
+        side: const BorderSide(color: Color(0xFFE8EDF5)),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        minimumSize: const Size(0, 52),
+        minimumSize: const Size(0, 50),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+        textStyle: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 44),
+        side: const BorderSide(color: Color(0xFFCBD5E1)),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
         ),
-        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
       ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      titleTextStyle: const TextStyle(
+        fontSize: 19,
+        fontWeight: FontWeight.w800,
+        color: Color(0xFF0F172A),
+      ),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
     ),
   );
 }
@@ -340,8 +381,16 @@ class _ConnectPageState extends State<ConnectPage> {
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      body: SafeArea(
-        child: LayoutBuilder(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFE8F0FF), Color(0xFFF8FAFF), Color(0xFFEEF2FF)],
+          ),
+        ),
+        child: SafeArea(
+          child: LayoutBuilder(
           builder: (context, constraints) {
             return SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
@@ -360,13 +409,17 @@ class _ConnectPageState extends State<ConnectPage> {
                             width: 76,
                             height: 76,
                             decoration: BoxDecoration(
-                              color: colors.primary,
-                              borderRadius: BorderRadius.circular(24),
+                              gradient: const LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [Color(0xFF3B82F6), Color(0xFF6366F1)],
+                              ),
+                              borderRadius: BorderRadius.circular(26),
                               boxShadow: const [
                                 BoxShadow(
-                                  color: Color(0x332563EB),
-                                  blurRadius: 24,
-                                  offset: Offset(0, 10),
+                                  color: Color(0x453B82F6),
+                                  blurRadius: 28,
+                                  offset: Offset(0, 12),
                                 ),
                               ],
                             ),
@@ -397,9 +450,21 @@ class _ConnectPageState extends State<ConnectPage> {
                           ),
                         ),
                         const SizedBox(height: 28),
-                        Card(
+                        Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(26),
+                            border: Border.all(color: const Color(0xFFE6EDF7)),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x120F172A),
+                                blurRadius: 32,
+                                offset: Offset(0, 14),
+                              ),
+                            ],
+                          ),
                           child: Padding(
-                            padding: const EdgeInsets.all(20),
+                            padding: const EdgeInsets.all(22),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
@@ -524,9 +589,9 @@ class _ConnectPageState extends State<ConnectPage> {
                         Container(
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFEAF2FF),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: const Color(0xFFD6E4FF)),
+                            color: Colors.white.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: const Color(0xFFE0EAFF)),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -563,7 +628,7 @@ class _ConnectPageState extends State<ConnectPage> {
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'HA Relay App 1.5.0 · 自定义分类、开关与状态显示，手动同步并缓存在本地',
+                          'HA Relay App 1.6.0 · 自定义分类、开关与状态显示，手动同步并缓存在本地',
                           textAlign: TextAlign.center,
                           style: textTheme.bodySmall?.copyWith(
                             color: const Color(0xFF8A99AD),
@@ -577,6 +642,7 @@ class _ConnectPageState extends State<ConnectPage> {
             );
           },
         ),
+        ),
       ),
     );
   }
@@ -588,27 +654,36 @@ class _RestoringView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: const [
-            Icon(Icons.hub_rounded, size: 52, color: Color(0xFF2563EB)),
-            SizedBox(height: 16),
-            SizedBox(
-              width: 26,
-              height: 26,
-              child: CircularProgressIndicator(strokeWidth: 2.6),
-            ),
-            SizedBox(height: 14),
-            Text(
-              '正在自动登录…',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF475569),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFE8F0FF), Color(0xFFF8FAFF), Color(0xFFEEF2FF)],
+          ),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: const [
+              Icon(Icons.hub_rounded, size: 56, color: Color(0xFF2563EB)),
+              SizedBox(height: 18),
+              SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(strokeWidth: 2.6),
               ),
-            ),
-          ],
+              SizedBox(height: 14),
+              Text(
+                '正在自动登录…',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF475569),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

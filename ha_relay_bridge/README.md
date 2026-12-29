@@ -19,12 +19,27 @@ Assistant token is required.
    |---|---|---|
    | `relay_url` | `192.168.1.10:8080` | Relay server address. A bare `IP:port` or domain defaults to `ws://…/ws/bridge`; `http(s)://` addresses map to `ws(s)://`. |
    | `device_name` | `Home Assistant` | Optional display name shown in the app and dashboard. |
+   | `read_only` | `false` | When `true`, the app can only read entity states; all control actions are rejected. |
+   | `allowed_domains` | *(empty)* | Optional comma-separated domain allowlist (for example `light,switch,sensor`). Empty means all domains are allowed; non-empty restricts both the synced entities and allowed actions to these domains. |
 
    That is all. There is no device token and no entity allowlist.
    On first start the add-on generates a stable device id such as
    `ha_1a2b3c4d`, stores it in `/data/device_id`, and registers itself on the
    relay automatically.
 5. Start the app and check its log for `connected to relay`.
+
+## Sidebar panel (ingress)
+
+After starting the add-on, a **HA Relay** entry appears in the Home Assistant
+sidebar (visible to administrators only, `panel_admin: true`). It shows the
+relay connection status, device id, last error and permission mode, and lets
+you edit `relay_url`, `device_name`, `read_only` and `allowed_domains`.
+Saving applies the new options to `/data/options.json`, asks the Supervisor to
+persist them (`http://supervisor/addons/self/options`) and immediately
+reloads the relay connection with the new permissions; no add-on restart is
+required. The panel talks to `http://supervisor/core/api` only for normal
+bridge operations; the panel itself uses the add-on's local HTTP server on
+port 8099 behind ingress.
 
 The relay does not restrict actions to an allowlist any more: the logged-in
 app user can call any `<domain>.<service>` action on any entity, and

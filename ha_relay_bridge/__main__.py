@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
-from .bridge import FatalBridgeError, RelayBridge
-from .config import load_settings
-from .ha_client import HAClient
+from .ingress import IngressServer
+from .runtime import BridgeRuntime
 
 
 def main() -> None:
@@ -16,29 +16,33 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     logger = logging.getLogger("ha_relay_bridge")
-    try:
-        settings = load_settings()
-    except ValueError as exc:
-        logger.error("invalid bridge configuration: %s", exc)
-        raise SystemExit(2) from exc
+    options_path = os.environ.get("RELAY_OPTIONS_FILE", "/data/options.json")
+    runtime = BridgeRuntime(options_path, os.environ)
 
-    logger.info(
-        "starting bridge device_id=%s name=%r relay_url=%s",
-        settings.device_id,
-        settings.device_name,
-        settings.relay_url,
-    )
-    ha_client = HAClient(
-        settings.ha_url, settings.supervisor_token, timeout_s=settings.ha_timeout_s
-    )
-    bridge = RelayBridge(settings, ha_client)
     try:
-        asyncio.run(bridge.run_forever())
-    except FatalBridgeError as exc:
-        logger.error("relay rejected the bridge: %s", exc)
-        raise SystemExit(3) from exc
+        ingress_port = int(os.environ.get("RELAY_INGRESS_PORT", "8099"))
+    except ValueError:
+        logger.warning("invalid RELAY_INGRESS_PORT; ingress panel disabled")
+        ingress_port = 0
+    ingress = None
+    if ingress_port > 0:
+        try:
+            ingress = IngressServer(runtime, host="0.0.0.0", port=ingress_port)
+            ingress.start()
+            logger.info("ingress panel listening on port %s", ingress.port)
+        except OSError as exc:
+            logger.warning(
+                "could not start ingress panel on port %s: %s", ingress_port, exc
+            )
+            ingress = None
+
+    try:
+        asyncio.run(runtime.run_forever())
     except KeyboardInterrupt:
         pass
+    finally:
+        if ingress is not None:
+            ingress.stop()
 
 
 if __name__ == "__main__":

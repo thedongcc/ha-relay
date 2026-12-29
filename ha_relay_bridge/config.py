@@ -6,13 +6,14 @@ import json
 import os
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+DOMAIN_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DEFAULT_DEVICE_NAME = "Home Assistant"
 
 
@@ -49,11 +50,52 @@ def normalize_relay_url(raw: str) -> str:
     return urlunparse((ws_scheme, netloc, path, "", "", ""))
 
 
+def _parse_bool(value: object, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("1", "true", "yes", "on"):
+            return True
+        if lowered in ("0", "false", "no", "off", ""):
+            return False
+    raise ValueError(f"{name} must be a boolean")
+
+
+def parse_allowed_domains(raw: object) -> tuple[str, ...]:
+    """Parse an optional comma-separated list / list of allowed domains.
+
+    Empty means all domains are allowed (backwards compatible default).
+    """
+
+    if raw is None or raw == "":
+        return ()
+    if isinstance(raw, str):
+        items = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        items = []
+        for item in raw:
+            if not isinstance(item, str):
+                raise ValueError("allowed_domains must contain strings")
+            if item.strip():
+                items.append(item.strip().lower())
+    else:
+        raise ValueError("allowed_domains must be a comma-separated string or a list")
+    for domain in items:
+        if not DOMAIN_RE.fullmatch(domain):
+            raise ValueError(f"invalid domain in allowed_domains: {domain!r}")
+    return tuple(dict.fromkeys(items))
+
+
 @dataclass(frozen=True)
 class BridgeSettings:
     relay_url: str
     device_id: str
     device_name: str = DEFAULT_DEVICE_NAME
+    read_only: bool = False
+    allowed_domains: tuple[str, ...] = ()
     ha_url: str = "http://supervisor/core/api"
     supervisor_token: str = ""
     ha_timeout_s: float = 10.0
@@ -70,6 +112,9 @@ class BridgeSettings:
             raise ValueError("relay_url must resolve to a ws:// or wss:// URL")
         if not self.device_name.strip():
             raise ValueError("device_name must not be empty")
+        for domain in self.allowed_domains:
+            if not DOMAIN_RE.fullmatch(domain):
+                raise ValueError(f"invalid domain in allowed_domains: {domain!r}")
         if (
             self.ha_timeout_s <= 0
             or self.reconnect_min_s <= 0
@@ -123,12 +168,11 @@ def load_or_create_device_id(data_dir: Path) -> str:
     return generated
 
 
-def load_settings(
-    environ: Mapping[str, str] | None = None, *, options_path: str | None = None
+def load_settings_from_options(
+    options: Mapping[str, object],
+    environ: Mapping[str, str] | None = None,
 ) -> BridgeSettings:
     env = os.environ if environ is None else environ
-    path_value = options_path or env.get("RELAY_OPTIONS_FILE", "/data/options.json")
-    options = _read_options(Path(path_value))
 
     def pick(env_name: str, option_name: str, default: object = None) -> object:
         value = env.get(env_name)
@@ -155,6 +199,12 @@ def load_settings(
     device_name_raw = pick("DEVICE_NAME", "device_name", DEFAULT_DEVICE_NAME)
     device_name = str(device_name_raw).strip()[:80] or DEFAULT_DEVICE_NAME
 
+    read_only_raw = pick("READ_ONLY", "read_only", False)
+    read_only = _parse_bool(read_only_raw, "read_only")
+
+    domains_raw = pick("ALLOWED_DOMAINS", "allowed_domains", "")
+    allowed_domains = parse_allowed_domains(domains_raw)
+
     ha_url = str(pick("HA_URL", "ha_url", "http://supervisor/core/api"))
     supervisor_token = str(pick("SUPERVISOR_TOKEN", "supervisor_token", ""))
     if ha_url.rstrip("/") == "http://supervisor/core/api" and not supervisor_token:
@@ -164,6 +214,8 @@ def load_settings(
         relay_url=relay_url,
         device_id=device_id,
         device_name=device_name,
+        read_only=read_only,
+        allowed_domains=allowed_domains,
         ha_url=ha_url.rstrip("/"),
         supervisor_token=supervisor_token,
         ha_timeout_s=_positive_float(pick("HA_TIMEOUT_S", "ha_timeout_s", 10.0), "ha_timeout_s"),
@@ -177,3 +229,12 @@ def load_settings(
             "heartbeat_timeout_s",
         ),
     )
+
+
+def load_settings(
+    environ: Mapping[str, str] | None = None, *, options_path: str | None = None
+) -> BridgeSettings:
+    env = os.environ if environ is None else environ
+    path_value = options_path or env.get("RELAY_OPTIONS_FILE", "/data/options.json")
+    options = _read_options(Path(path_value))
+    return load_settings_from_options(options, env)

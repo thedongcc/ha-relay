@@ -31,9 +31,18 @@ class DashboardTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
                 self.assertIn("设备监控台", html)
                 self.assertIn("/api/v1/login", html)
                 self.assertIn("/api/v1/overview", html)
+                self.assertIn("/static/dashboard.css", html)
                 self.assertNotIn(DEFAULT_PASSWORD, html)
                 self.assertNotIn(self.token, html)
                 self.assertNotIn("RELAY_ADMIN_TOKEN", html)
+
+    async def test_dashboard_stylesheet_is_served(self) -> None:
+        async with self.session.get(self.base_url + "/static/dashboard.css") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, "text/css")
+            css = await response.text()
+            self.assertGreater(len(css), 1000)
+            self.assertIn(".sync-chip", css)
 
     async def test_overview_requires_login_session(self) -> None:
         status, data, _ = await self.http(

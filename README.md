@@ -9,7 +9,7 @@
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`
-- **当前版本**：服务器 `2.0.0`、加载项 `0.3.2`、Android App `1.5.0+7`
+- **当前版本**：服务器 `2.1.0`、加载项 `0.4.0`、Android App `1.6.0+8`
 - **项目进度与需求历史**：[docs/project-summary.md](docs/project-summary.md)；初版方案见 [docs/solution.md](docs/solution.md)（部分设计已被简化版取代）
 
 ![HA Relay 服务器网页监控台](docs/images/dashboard.png)
@@ -29,6 +29,8 @@
 | 一直自动同步设备数量 | 改为**手动同步**：进入设备页不自动请求服务器；点“同步”或下拉刷新才拉取设备在线状态与全部实体，并保存到本地；重启直接显示本地缓存和上次同步时间 |
 | 名称太长显示不全、看不出 HAOS 在不在线 | 超长设备名/控件名/实体名自动换行完整显示；顶部增加 HAOS 设备状态条（绿点“在线”/灰点“离线”），每个控件也显示所属 HAOS 在线状态，离线设备的开关自动禁用 |
 | 安全键盘 | 登录页三个输入框均为普通明文文本类型并开启常规联想/纠错，避免被输入法误判为密码框；如手机系统自身强制“安全键盘”，请按页面提示在输入法设置里关闭“安全键盘/密码安全输入” |
+| 两边 UI 太丑 | **Flutter App** 引入 `flex_color_scheme`（Material 3 主题）并重设计登录页、渐变同步卡片、胶囊标签页、控件卡片与实体列表（可选替代库：`shadcn_ui`、`forui`、`fluent_ui`，需更高 Flutter 版本）；**服务器监控台**用 **Tailwind CSS 4** 本地编译 CSS（不引用 CDN，离线可用）重设计登页、统计卡片、设备卡片与筛选控件 |
+| HAOS 侧边栏/权限/配置 | 加载项启用 **ingress 侧边栏面板**（`ingress: true`、`ingress_port: 8099`、`panel_title: HA Relay`、`panel_admin: true` 仅管理员可见）；面板可查看中继连接状态/设备 ID/错误信息，并直接配置 `relay_url`、`device_name`、**只读模式 `read_only`**、**允许的实体域 `allowed_domains`**（留空=全部）；保存后写入 `/data/options.json`、尝试经 Supervisor API 持久化并**立即重连生效**，无需重启加载项 |
 
 > HTTP 明文只适合局域网/测试。如果要暴露到公网，请自行在服务器前加 Nginx/Caddy 等提供 HTTPS，并在 App 中填 `https://` 地址。
 
@@ -44,7 +46,10 @@
    |---|---|---|
    | `relay_url` | `192.168.1.10:8080` | 中继服务器地址；可填 `IP:端口`、域名、`http(s)://...` 或 `ws(s)://...`，会自动补全 `ws://.../ws/bridge` |
    | `device_name` | `Home Assistant` | 可选，显示在 App 和监控台里的设备名称 |
+   | `read_only` | `false` | 可选权限：开启后 App 只能查看状态，禁止开关灯/调用任何服务 |
+   | `allowed_domains` | 空 | 可选权限：逗号分隔的实体域白名单（如 `light,switch,sensor`）；留空允许全部域，填写后只同步/控制这些域的实体 |
 4. 保存并 **启动**。加载项第一次启动时会生成类似 `ha_1a2b3c4d` 的设备 ID 并保存在 `/data/device_id`（之后重启保持不变）。日志出现 `connected to relay device_id=...` 即连接成功，无需重启服务器，设备会自动出现在 App 和监控台里。
+5. 启动后 Home Assistant 左侧边栏会出现 **HA Relay** 管理面板（管理员可见）：可查看中继连接状态、设备 ID、最近错误，并在线修改上述配置与权限；保存后立即写入配置并重连中继（若 Supervisor API 不可用会提示仅写入本地 `/data/options.json`）。如果没看到侧边栏入口，刷新浏览器或在“设置 → 加载项”打开 HA Relay Bridge 页面手动进入。
 5. 启动时加载项会读取本机 Home Assistant 的全部实体；App 打开或刷新设备页时会自动拉取最新实体列表。
 
 不需要 `device_token`，不需要 `allowed_entities`，不需要在服务器上预先登记设备。多台 HAOS 分别安装同一个加载项，各自填同一个服务器地址即可，每台会自动生成不同的设备 ID。
@@ -71,7 +76,9 @@ python -m relay
 
 ### 3.2 打开网页监控台
 
-浏览器打开 <http://127.0.0.1:8080/>，用 `admin` / `admin123` 登录。页面显示设备总数、在线/离线数量、在线率、最近同步时间，以及每台设备的名称、ID、在线状态、最近心跳、已在线时长；支持搜索、按在线状态筛选、手动刷新和每 5 秒自动刷新。监控台和 App 共用同一个登录账号。
+浏览器打开 <http://127.0.0.1:8080/>，用 `admin` / `admin123` 登录。页面已用 **Tailwind CSS 4** 重设计（样式由 `server/dashboard_src/input.css` 编译到 `server/relay/static/dashboard.css` 并随仓库提交，不依赖外网 CDN），显示设备总数、在线/离线数量、在线率、最近同步时间，以及每台设备的名称、ID、在线状态、最近心跳、已在线时长；支持搜索、按在线状态筛选、手动刷新和每 5 秒自动刷新。监控台和 App 共用同一个登录账号。
+
+修改监控台样式后重新生成 CSS：`cd server/dashboard_src && npm install && npm run build`。
 
 ### 3.3 启动模拟 HAOS 设备
 
@@ -130,7 +137,7 @@ flutter build apk --debug --dart-define=RELAY_BASE_URL=192.168.1.10:8080
 ### 3.5 运行测试
 
 ```bash
-# 服务器 + 加载项 + 监控台：24 个测试
+# 服务器 + 加载项 + 监控台：32 个测试
 cd server && python -m unittest discover -s tests -v
 
 # Flutter：静态检查 + 31 个测试
@@ -168,7 +175,7 @@ docker compose logs --tail=100 relay
 curl -fsS http://服务器IP:8080/healthz
 ```
 
-`healthz` 返回 JSON：`ok`、`version`（当前 `2.0.0`）、`protocol`（`2`）。浏览器打开 `http://服务器IP:8080/` 是网页监控台。
+`healthz` 返回 JSON：`ok`、`version`（当前 `2.1.0`）、`protocol`（`2`）。浏览器打开 `http://服务器IP:8080/` 是网页监控台。
 
 ### 4.3 一条命令更新
 
@@ -253,14 +260,17 @@ ha-relay-demo/
 │   └── reset-server.sh              清空配置和数据卷后重新初始化
 ├── server/
 │   ├── relay/                       中继服务（app/config/gateway/hub/store/protocol/dashboard.html）
+│   ├── relay/static/dashboard.css   Tailwind 编译生成的监控台样式
+│   ├── dashboard_src/               Tailwind CSS 4 源文件（input.css、package.json）
 │   ├── Dockerfile                   服务器镜像（GitHub Actions 构建并推送 GHCR）
 │   ├── demo/sim_ha.py               本地模拟 HAOS bridge
-│   └── tests/                       服务器、加载项、监控台测试（24 个）
-├── ha_relay_bridge/                 根级 HAOS 加载项（版本 0.3.2，自动重连）
-│   ├── config.yaml                  HAOS 加载项清单与选项（relay_url、device_name）
+│   └── tests/                       服务器、加载项、监控台测试（32 个）
+├── ha_relay_bridge/                 根级 HAOS 加载项（版本 0.4.0，自动重连 + ingress 侧边栏）
+│   ├── config.yaml                  HAOS 加载项清单与选项（relay_url、device_name、read_only、allowed_domains、ingress）
+│   ├── ingress.py / runtime.py / panel.html   侧边栏 HTTP 服务、运行时热重载与权限控制
 │   ├── Dockerfile / requirements.txt
 │   └── README.md / CHANGELOG.md
-├── app/                             Flutter Android App（版本 1.5.0+7）
+├── app/                             Flutter Android App（版本 1.6.0+8）
 │   ├── lib/                         main / relay_app / devices_page / relay_api / models / store / sqlite_store
 │   ├── android/                     INTERNET 权限、允许明文 HTTP 的网络安全配置
 │   └── test/                        API 与组件测试（31 个）

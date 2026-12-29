@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 import websockets
@@ -24,6 +26,10 @@ SERVICE_ACTION_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
 ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
 
 
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 class FatalBridgeError(Exception):
     """The relay rejected this bridge; reconnecting cannot fix it by itself."""
 
@@ -33,6 +39,59 @@ class BridgeRequestError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class BridgeState:
+    """Thread-safe connection status shared with the ingress HTTP API."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.connected = False
+        self.connected_at: str | None = None
+        self.last_connected_at: str | None = None
+        self.last_error: str | None = None
+        self.entity_count: int | None = None
+        self.last_message_at: str | None = None
+
+    def set_connected(self, connected_at: str) -> None:
+        with self._lock:
+            self.connected = True
+            self.connected_at = connected_at
+            self.last_connected_at = connected_at
+            self.last_error = None
+
+    def set_disconnected(self, error: str | None = None) -> None:
+        with self._lock:
+            self.connected = False
+            self.connected_at = None
+            if error:
+                self.last_error = error[:500]
+
+    def set_error(self, error: str) -> None:
+        with self._lock:
+            self.connected = False
+            self.connected_at = None
+            self.last_error = error[:500]
+
+    def set_entity_count(self, count: int) -> None:
+        with self._lock:
+            self.entity_count = count
+            self.last_message_at = now_iso()
+
+    def touch(self) -> None:
+        with self._lock:
+            self.last_message_at = now_iso()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "connected": self.connected,
+                "connected_at": self.connected_at,
+                "last_connected_at": self.last_connected_at,
+                "last_error": self.last_error,
+                "entity_count": self.entity_count,
+                "last_message_at": self.last_message_at,
+            }
 
 
 async def _send_json(
@@ -50,11 +109,13 @@ class RelayBridge:
         *,
         connect_factory: Callable[..., Any] | None = None,
         hello_timeout_s: float = 10.0,
+        state: BridgeState | None = None,
     ) -> None:
         self.settings = settings
         self._ha = ha_client
         self._connect = connect_factory or websockets.connect
         self._hello_timeout_s = hello_timeout_s
+        self.state = state or BridgeState()
 
     async def run_forever(self) -> None:
         backoff = self.settings.reconnect_min_s
@@ -77,10 +138,14 @@ class RelayBridge:
                 logger.error(
                     "relay rejected the bridge (%s); will retry with backoff", exc
                 )
+                self.state.set_error(f"relay rejected the bridge: {exc}")
             except Exception as exc:
                 logger.warning(
                     "relay connection error (%s): %s", type(exc).__name__, exc
                 )
+                self.state.set_error(f"{type(exc).__name__}: {exc}")
+            else:
+                self.state.set_disconnected()
 
             if progress["handshook"]:
                 backoff = self.settings.reconnect_min_s
@@ -128,6 +193,7 @@ class RelayBridge:
             raise FatalBridgeError("relay sent an invalid heartbeat interval")
         interval = float(interval_raw)
         progress["handshook"] = True
+        self.state.set_connected(now_iso())
         logger.info(
             "connected to relay device_id=%s name=%r heartbeat=%.1fs",
             self.settings.device_id,
@@ -183,6 +249,7 @@ class RelayBridge:
                         return
                 # "pong" and unknown message types need no action.
         finally:
+            self.state.set_disconnected()
             heartbeat_task.cancel()
             for task in request_tasks:
                 task.cancel()
@@ -209,7 +276,12 @@ class RelayBridge:
             logger.warning("ignoring relay request without a valid request_id")
             return
         try:
-            data = await self._execute(request.get("action"), request.get("entity_id"))
+            action = request.get("action")
+            data = await self._execute(action, request.get("entity_id"))
+            if action == STATES_LIST_ACTION and isinstance(data, Mapping):
+                entities = data.get("entities")
+                if isinstance(entities, list):
+                    self.state.set_entity_count(len(entities))
             response: dict[str, Any] = {
                 "type": "response",
                 "request_id": request_id,
@@ -241,20 +313,55 @@ class RelayBridge:
         except ConnectionClosed:
             logger.info("relay disconnected before response could be sent")
 
+    def _domain_allowed(self, entity_id: str) -> bool:
+        allowed = self.settings.allowed_domains
+        return not allowed or entity_id.split(".", 1)[0] in allowed
+
     async def _execute(self, action: Any, entity_id: Any) -> dict[str, Any]:
         if not isinstance(action, str):
             raise BridgeRequestError("action_not_allowed", "动作格式不正确")
         if action == STATES_LIST_ACTION:
-            return await self._ha.list_states()
+            data = await self._ha.list_states()
+            if self.settings.allowed_domains:
+                entities = data.get("entities")
+                items = entities if isinstance(entities, list) else []
+                filtered = [
+                    item
+                    for item in items
+                    if isinstance(item, Mapping)
+                    and self._domain_allowed(str(item.get("entity_id", "")))
+                ]
+                return {"entities": filtered, "count": len(filtered)}
+            return data
         if action != STATE_GET_ACTION and not SERVICE_ACTION_RE.fullmatch(action):
             raise BridgeRequestError(
                 "action_not_allowed", "动作格式应为 <域>.<服务>，例如 light.turn_on"
             )
         if not isinstance(entity_id, str) or not ENTITY_ID_RE.fullmatch(entity_id):
             raise BridgeRequestError("invalid_entity_id", "entity_id 格式不正确")
+        if not self._domain_allowed(entity_id):
+            raise BridgeRequestError(
+                "domain_not_allowed",
+                "该实体不在加载项允许的域列表中（allowed_domains）",
+            )
 
         if action == STATE_GET_ACTION:
             return await self._ha.get_state(entity_id)
+
+        if self.settings.read_only:
+            raise BridgeRequestError(
+                "read_only", "加载项已开启只读模式，禁止控制设备"
+            )
+        action_domain = action.split(".", 1)[0]
+        if (
+            self.settings.allowed_domains
+            and action_domain not in self.settings.allowed_domains
+            and action_domain != "homeassistant"
+        ):
+            raise BridgeRequestError(
+                "domain_not_allowed",
+                "该动作不在加载项允许的域列表中（allowed_domains）",
+            )
 
         await self._ha.call_service(action, entity_id)
         # Read back instead of trusting a possibly empty service response.

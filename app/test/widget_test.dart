@@ -293,7 +293,7 @@ void main() {
     expect(find.byIcon(Icons.visibility_outlined), findsNothing);
     expect(find.byIcon(Icons.visibility_off_outlined), findsNothing);
     expect(find.textContaining('本机 App 私有数据库'), findsOneWidget);
-    expect(find.textContaining('1.5.0'), findsOneWidget);
+    expect(find.textContaining('1.6.0'), findsOneWidget);
   });
 
   testWidgets('连接页补全裸地址、校验必填项并保存登录信息（含密码与会话）', (tester) async {

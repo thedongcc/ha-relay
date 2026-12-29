@@ -594,7 +594,7 @@ class _DevicesPageState extends State<DevicesPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFFF4F7FB),
+        backgroundColor: const Color(0xFFEEF3FF),
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -638,7 +638,16 @@ class _DevicesPageState extends State<DevicesPage> {
               : const SizedBox(height: 2.5),
         ),
       ),
-      body: RefreshIndicator(onRefresh: _sync, child: _buildBody()),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFEEF3FF), Color(0xFFF5F7FC), Color(0xFFF8FAFF)],
+          ),
+        ),
+        child: RefreshIndicator(onRefresh: _sync, child: _buildBody()),
+      ),
     );
   }
 
@@ -680,25 +689,36 @@ class _DevicesPageState extends State<DevicesPage> {
 
     return Container(
       key: const Key('sync-summary-card'),
-      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFE3E9F1)),
+        borderRadius: BorderRadius.circular(24),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF1D4ED8), Color(0xFF4338CA)],
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x331D4ED8),
+            blurRadius: 24,
+            offset: Offset(0, 12),
+          ),
+        ],
       ),
       child: Row(
         children: [
           Container(
-            width: 42,
-            height: 42,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
-              color: const Color(0xFFEAF2FF),
-              borderRadius: BorderRadius.circular(13),
+              color: Colors.white.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
             ),
             child: Icon(
               _syncing ? Icons.sync_rounded : Icons.cloud_done_outlined,
-              color: const Color(0xFF2563EB),
-              size: 22,
+              color: Colors.white,
+              size: 23,
             ),
           ),
           const SizedBox(width: 12),
@@ -710,21 +730,21 @@ class _DevicesPageState extends State<DevicesPage> {
                   '在线设备 $_onlineDeviceCount / ${_devices.length}',
                   key: const Key('online-device-summary'),
                   style: const TextStyle(
-                    fontSize: 14.5,
+                    fontSize: 15,
                     fontWeight: FontWeight.w800,
-                    color: Color(0xFF10233F),
+                    color: Colors.white,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 4),
                 Text(
                   syncText,
                   key: const Key('last-sync-label'),
                   softWrap: true,
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w500,
                     height: 1.35,
-                    color: Color(0xFF475569),
+                    color: Color(0xE6FFFFFF),
                   ),
                 ),
               ],
@@ -735,11 +755,19 @@ class _DevicesPageState extends State<DevicesPage> {
             key: const Key('sync-button'),
             onPressed: _syncing ? null : _sync,
             style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 40),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              minimumSize: const Size(0, 42),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              backgroundColor: Colors.white,
+              foregroundColor: const Color(0xFF1D4ED8),
+              disabledBackgroundColor: Colors.white.withValues(alpha: 0.6),
+              disabledForegroundColor: const Color(0xFF1D4ED8),
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(13),
+              ),
               textStyle: const TextStyle(
                 fontSize: 13.5,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w800,
               ),
             ),
             child: _syncing
@@ -748,7 +776,7 @@ class _DevicesPageState extends State<DevicesPage> {
                     height: 18,
                     child: CircularProgressIndicator(
                       strokeWidth: 2.2,
-                      color: Colors.white,
+                      color: Color(0xFF1D4ED8),
                     ),
                   )
                 : const Text('同步'),
@@ -823,23 +851,35 @@ class _DevicesPageState extends State<DevicesPage> {
   }
 
   Widget _buildTabSwitcher() {
-    return SegmentedButton<int>(
+    return Container(
       key: const Key('view-mode-switch'),
-      segments: const [
-        ButtonSegment<int>(
-          value: 0,
-          label: Text('我的面板'),
-          icon: Icon(Icons.dashboard_customize_outlined),
-        ),
-        ButtonSegment<int>(
-          value: 1,
-          label: Text('全部实体'),
-          icon: Icon(Icons.list_alt_rounded),
-        ),
-      ],
-      selected: {_tabIndex},
-      onSelectionChanged: (selection) =>
-          setState(() => _tabIndex = selection.first),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE7EDF7),
+        borderRadius: BorderRadius.circular(17),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _ViewTabButton(
+              key: const Key('tab-panel-button'),
+              label: '我的面板',
+              icon: Icons.dashboard_customize_outlined,
+              selected: _tabIndex == 0,
+              onTap: () => setState(() => _tabIndex = 0),
+            ),
+          ),
+          Expanded(
+            child: _ViewTabButton(
+              key: const Key('tab-entities-button'),
+              label: '全部实体',
+              icon: Icons.list_alt_rounded,
+              selected: _tabIndex == 1,
+              onTap: () => setState(() => _tabIndex = 1),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -904,6 +944,22 @@ class _DevicesPageState extends State<DevicesPage> {
               key: const Key('category-chip-all'),
               label: const Text('全部'),
               selected: _selectedCategoryId == null,
+              selectedColor: const Color(0xFF2563EB),
+              backgroundColor: Colors.white,
+              labelStyle: TextStyle(
+                color: _selectedCategoryId == null
+                    ? Colors.white
+                    : const Color(0xFF334155),
+                fontWeight: FontWeight.w700,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(99),
+                side: BorderSide(
+                  color: _selectedCategoryId == null
+                      ? const Color(0xFF2563EB)
+                      : const Color(0xFFE2E8F0),
+                ),
+              ),
               onSelected: (_) => setState(() => _selectedCategoryId = null),
             ),
           ),
@@ -914,6 +970,22 @@ class _DevicesPageState extends State<DevicesPage> {
                 key: ValueKey('category-chip-${category.id}'),
                 label: Text(category.name),
                 selected: _selectedCategoryId == category.id,
+                selectedColor: const Color(0xFF2563EB),
+                backgroundColor: Colors.white,
+                labelStyle: TextStyle(
+                  color: _selectedCategoryId == category.id
+                      ? Colors.white
+                      : const Color(0xFF334155),
+                  fontWeight: FontWeight.w700,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(99),
+                  side: BorderSide(
+                    color: _selectedCategoryId == category.id
+                        ? const Color(0xFF2563EB)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
                 onSelected: (_) =>
                     setState(() => _selectedCategoryId = category.id),
               ),
@@ -1007,22 +1079,33 @@ class _DevicesPageState extends State<DevicesPage> {
 
     return Container(
       key: ValueKey('control-card-${control.deviceId}|${control.entityId}'),
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(14, 14, 4, 14),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE3E9F1)),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE8EDF5)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0D0F172A),
+            blurRadius: 16,
+            offset: Offset(0, 6),
+          ),
+        ],
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Container(
-            width: 42,
-            height: 42,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
-              color: const Color(0xFFEAF2FF),
-              borderRadius: BorderRadius.circular(13),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFDBEAFE), Color(0xFFE0E7FF)],
+              ),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(
               control.kind == ControlKind.toggle
@@ -1385,6 +1468,70 @@ class _DevicesPageState extends State<DevicesPage> {
   }
 }
 
+class _ViewTabButton extends StatelessWidget {
+  const _ViewTabButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(13),
+          boxShadow: selected
+              ? const [
+                  BoxShadow(
+                    color: Color(0x140F172A),
+                    blurRadius: 10,
+                    offset: Offset(0, 3),
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: selected
+                  ? const Color(0xFF2563EB)
+                  : const Color(0xFF64748B),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: selected
+                    ? const Color(0xFF1D4ED8)
+                    : const Color(0xFF64748B),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _DeviceStatusPill extends StatelessWidget {
   const _DeviceStatusPill({required this.device});
 
@@ -1547,8 +1694,15 @@ class EntityTile extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE3E9F1)),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE8EDF5)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A0F172A),
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1557,7 +1711,7 @@ class EntityTile extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: const Color(0xFFF1F5F9),
+              color: const Color(0xFFEEF4FF),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Icon(

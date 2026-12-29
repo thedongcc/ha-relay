@@ -263,11 +263,12 @@ async def admin_overview(request: web.Request) -> web.Response:
 
 
 _DASHBOARD_PAGE = Path(__file__).with_name("dashboard.html")
+_STATIC_DIR = Path(__file__).with_name("static")
 _DASHBOARD_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
         "default-src 'none'; "
-        "style-src 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
         "script-src 'unsafe-inline'; "
         "connect-src 'self'; "
         "img-src 'self' data:; "
@@ -288,6 +289,18 @@ async def dashboard_page(_: web.Request) -> web.Response:
         logger.exception("unable to read dashboard page")
         raise ApiError(500, "dashboard_unavailable", "网页仪表盘文件缺失") from exc
     return web.Response(text=html, content_type="text/html", headers=_DASHBOARD_HEADERS)
+
+
+async def dashboard_css(_: web.Request) -> web.Response:
+    try:
+        data = (_STATIC_DIR / "dashboard.css").read_bytes()
+    except OSError as exc:
+        raise ApiError(404, "asset_not_found", "样式文件缺失") from exc
+    return web.Response(
+        body=data,
+        content_type="text/css",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def create_command(request: web.Request) -> web.Response:
@@ -476,6 +489,7 @@ def create_app(settings: Settings) -> web.Application:
     app.router.add_get("/healthz", health)
     app.router.add_get("/", dashboard_page)
     app.router.add_get("/dashboard", dashboard_page)
+    app.router.add_get("/static/dashboard.css", dashboard_css)
     app.router.add_post("/api/v1/login", login)
     app.router.add_get("/api/v1/overview", admin_overview)
     app.router.add_get("/api/v1/devices", list_devices)

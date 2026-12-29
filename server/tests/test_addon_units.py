@@ -5,6 +5,8 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +23,8 @@ from ha_relay_bridge.config import (  # noqa: E402
     normalize_relay_url,
 )
 from ha_relay_bridge.ha_client import HAError, normalize_state  # noqa: E402
+from ha_relay_bridge.ingress import IngressServer  # noqa: E402
+from ha_relay_bridge.runtime import BridgeRuntime  # noqa: E402
 
 
 class StubHAClient:
@@ -31,7 +35,13 @@ class StubHAClient:
         return normalize_state({"entity_id": entity_id, "state": "on"})
 
     async def list_states(self) -> dict:
-        return {"entities": [{"entity_id": "light.a", "state": "on", "attributes": {}}], "count": 1}
+        return {
+            "entities": [
+                {"entity_id": "light.a", "state": "on", "attributes": {}},
+                {"entity_id": "sensor.b", "state": "1", "attributes": {}},
+            ],
+            "count": 2,
+        }
 
     async def call_service(self, action: str, entity_id: str) -> None:
         self.calls.append((action, entity_id))
@@ -48,7 +58,19 @@ class AddonManifestTests(unittest.TestCase):
                     "add-on config.yaml watchdog must be a URL string; a boolean "
                     f"value makes Supervisor reject the repository: {line.strip()}"
                 )
-        for required in ("name:", "version:", "slug:", "image:", "schema:", "options:"):
+        for required in (
+            "name:",
+            "version:",
+            "slug:",
+            "image:",
+            "schema:",
+            "options:",
+            "ingress: true",
+            "ingress_port: 8099",
+            "panel_admin: true",
+            "read_only:",
+            "allowed_domains:",
+        ):
             self.assertIn(required, text)
 
 
@@ -146,6 +168,44 @@ class AddonConfigTests(unittest.TestCase):
                 )
             with self.assertRaises(ValueError):
                 BridgeSettings(relay_url="ws://host/ws/bridge", device_id="ha_1", device_name="  ")
+
+    def test_parses_read_only_and_allowed_domains(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "options.json"
+            env = {"SUPERVISOR_TOKEN": "token", "RELAY_DATA_DIR": tmp}
+            path.write_text(
+                json.dumps(
+                    {
+                        "relay_url": "192.168.1.10:8080",
+                        "read_only": True,
+                        "allowed_domains": "light, switch, Light, sensor",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            settings = load_settings(env, options_path=str(path))
+            self.assertTrue(settings.read_only)
+            self.assertEqual(settings.allowed_domains, ("light", "switch", "sensor"))
+
+            path.write_text(
+                json.dumps({"relay_url": "192.168.1.10:8080"}),
+                encoding="utf-8",
+            )
+            defaults = load_settings(env, options_path=str(path))
+            self.assertFalse(defaults.read_only)
+            self.assertEqual(defaults.allowed_domains, ())
+
+            path.write_text(
+                json.dumps(
+                    {
+                        "relay_url": "192.168.1.10:8080",
+                        "allowed_domains": "light,bad domain",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_settings(env, options_path=str(path))
 
     def test_normalize_state(self) -> None:
         normalized = normalize_state(
@@ -270,7 +330,7 @@ class BridgeExecuteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_execute_handles_generic_services_and_list(self) -> None:
         listed = await self.bridge._execute("states.list", None)
-        self.assertEqual(listed["count"], 1)
+        self.assertEqual(listed["count"], 2)
 
         state = await self.bridge._execute("fan.turn_on", "fan.bedroom")
         self.assertEqual(state["entity_id"], "fan.bedroom")
@@ -290,6 +350,183 @@ class BridgeExecuteTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BridgeRequestError):
             await self.bridge._execute("light.turn_on", None)
         self.assertEqual(self.ha.calls, [])
+
+    async def test_read_only_and_allowed_domains_permissions(self) -> None:
+        ha = StubHAClient()
+        read_only = RelayBridge(
+            BridgeSettings(
+                relay_url="ws://127.0.0.1:8080/ws/bridge",
+                device_id="ha_test",
+                read_only=True,
+                allowed_domains=("light",),
+            ),
+            ha,  # type: ignore[arg-type]
+        )
+        listed = await read_only._execute("states.list", None)
+        self.assertEqual(
+            [item["entity_id"] for item in listed["entities"]], ["light.a"]
+        )
+        self.assertEqual(listed["count"], 1)
+        state = await read_only._execute("state.get", "light.a")
+        self.assertEqual(state["state"], "on")
+        with self.assertRaises(BridgeRequestError) as caught:
+            await read_only._execute("light.turn_on", "light.a")
+        self.assertEqual(caught.exception.code, "read_only")
+        with self.assertRaises(BridgeRequestError) as caught:
+            await read_only._execute("state.get", "sensor.b")
+        self.assertEqual(caught.exception.code, "domain_not_allowed")
+        self.assertEqual(ha.calls, [])
+
+        allowed = RelayBridge(
+            BridgeSettings(
+                relay_url="ws://127.0.0.1:8080/ws/bridge",
+                device_id="ha_test",
+                read_only=False,
+                allowed_domains=("light",),
+            ),
+            ha,  # type: ignore[arg-type]
+        )
+        await allowed._execute("light.turn_on", "light.a")
+        await allowed._execute("homeassistant.turn_on", "light.a")
+        self.assertEqual(
+            ha.calls,
+            [("light.turn_on", "light.a"), ("homeassistant.turn_on", "light.a")],
+        )
+        with self.assertRaises(BridgeRequestError) as caught:
+            await allowed._execute("fan.turn_on", "light.a")
+        self.assertEqual(caught.exception.code, "domain_not_allowed")
+
+
+class RuntimeAndIngressTests(unittest.IsolatedAsyncioTestCase):
+    def _env(self, tmp: str) -> dict[str, str]:
+        return {"RELAY_DATA_DIR": tmp, "HA_URL": "http://127.0.0.1:8123/api"}
+
+    async def test_runtime_updates_options_and_validates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "options.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "relay_url": "192.168.1.10:8080",
+                        "device_name": "Home",
+                        "read_only": False,
+                        "allowed_domains": "",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            runtime = BridgeRuntime(str(path), self._env(tmp))
+            status = runtime.status()
+            self.assertFalse(status["connected"])
+            self.assertEqual(
+                status["config"]["relay_url"], "ws://192.168.1.10:8080/ws/bridge"
+            )
+            device_id = status["config"]["device_id"]
+            self.assertTrue(device_id.startswith("ha_"))
+
+            result = runtime.update_options(
+                {
+                    "relay_url": "http://relay.example.com:8080",
+                    "device_name": "新名字",
+                    "read_only": True,
+                    "allowed_domains": "light, switch",
+                }
+            )
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["persisted"])
+            self.assertIn("SUPERVISOR_TOKEN", result["warning"])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["read_only"], True)
+            self.assertEqual(saved["allowed_domains"], "light,switch")
+            status = runtime.status()
+            self.assertEqual(
+                status["config"]["relay_url"],
+                "ws://relay.example.com:8080/ws/bridge",
+            )
+            self.assertEqual(status["config"]["device_name"], "新名字")
+            self.assertTrue(status["config"]["read_only"])
+            self.assertEqual(status["config"]["allowed_domains"], ["light", "switch"])
+
+            before = path.read_text(encoding="utf-8")
+            with self.assertRaises(ValueError):
+                runtime.update_options({"allowed_domains": "light,bad domain"})
+            with self.assertRaises(ValueError):
+                runtime.update_options({"hacked": True})
+            with self.assertRaises(ValueError):
+                runtime.update_options({"relay_url": ""})
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    async def test_ingress_server_serves_panel_and_config_api(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "options.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "relay_url": "192.168.1.10:8080",
+                        "device_name": "Home",
+                        "read_only": False,
+                        "allowed_domains": "",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            runtime = BridgeRuntime(str(path), self._env(tmp))
+            server = IngressServer(runtime, host="127.0.0.1", port=0)
+            server.start()
+            base = f"http://127.0.0.1:{server.port}"
+            try:
+                def get_json(path_part: str) -> dict:
+                    with urllib.request.urlopen(base + path_part, timeout=5) as response:
+                        self.assertEqual(response.status, 200)
+                        return json.loads(response.read().decode("utf-8"))
+
+                with urllib.request.urlopen(base + "/", timeout=5) as response:
+                    html = response.read().decode("utf-8")
+                    self.assertIn("HA Relay Bridge", html)
+                    self.assertIn("api/config", html)
+                    self.assertIn("只读", html)
+                status = get_json("/api/status")
+                self.assertTrue(status["ok"])
+                self.assertEqual(status["config"]["device_name"], "Home")
+
+                request = urllib.request.Request(
+                    base + "/api/config",
+                    data=json.dumps(
+                        {
+                            "relay_url": "relay.example.com:9000",
+                            "device_name": "书房 HA",
+                            "read_only": True,
+                            "allowed_domains": "light,sensor",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                    result = json.loads(response.read().decode("utf-8"))
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["config"]["device_name"], "书房 HA")
+                status = get_json("/api/status")
+                self.assertEqual(
+                    status["config"]["relay_url"],
+                    "ws://relay.example.com:9000/ws/bridge",
+                )
+                self.assertTrue(status["config"]["read_only"])
+                self.assertEqual(status["config"]["allowed_domains"], ["light", "sensor"])
+
+                bad = urllib.request.Request(
+                    base + "/api/config",
+                    data=json.dumps({"unknown": 1}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(bad, timeout=5)
+                self.assertEqual(caught.exception.code, 400)
+                caught.exception.close()
+            finally:
+                server.stop()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+- Added a built-in management panel shown in the Home Assistant sidebar via
+  ingress (`ingress: true`, `ingress_port: 8099`, `panel_admin: true`,
+  `panel_title: "HA Relay"`). The panel shows relay connection status and
+  allows editing relay address, device name and permissions; saving updates
+  the add-on options, persists them through Supervisor when available and
+  reloads the relay connection without restarting the add-on.
+- New permission options in `config.yaml`:
+  - `read_only` (bool, default `false`): block all service calls, allow only
+    status/entity reads.
+  - `allowed_domains` (optional comma-separated string): when set, only
+    entities/actions in these domains are exposed or allowed (empty = all).
+- Added `hassio_api: true` so the panel can persist option changes through the
+  Supervisor API.
+- Added runtime supervisor (`runtime.py`), ingress HTTP server (`ingress.py`)
+  and self-contained sidebar panel (`panel.html`).
+
 ## 0.3.2
 
 - Fixed an invalid `watchdog: true` entry in `config.yaml`. In Home Assistant

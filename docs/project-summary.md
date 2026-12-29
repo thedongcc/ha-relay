@@ -3,7 +3,9 @@
 > 更新日期：2026-12-29（简化版实现后更新）
 > 仓库：<https://github.com/thedongcc/ha-relay>
 > 本文依据仓库代码、本地测试结果和此前用户反馈整理；尚未在真实 HAOS、真实 Android 手机、真实 Ubuntu Docker 环境完成实机验收。
-> **2026-12-29 最新简化要求已实现：服务器 2.0.0、加载项 0.3.1、Android App 1.5.0+7。**
+> **2026-12-29 最新状态：服务器 2.1.0、加载项 0.4.0、Android App 1.6.0+8。**
+>
+> **本轮追加（UI 重设计 + HAOS 侧边栏面板 + 权限控制）**：Flutter 引入 `flex_color_scheme`（Material 3）并重设计登录页/同步卡片/标签页/控件卡片/实体列表；服务器监控台用 Tailwind CSS 4 本地编译 CSS（`/static/dashboard.css`，不依赖 CDN）重写；加载项启用 ingress 侧边栏管理面板（管理员可见），支持在线配置 `relay_url`、`device_name`、`read_only`（只读模式）、`allowed_domains`（允许的实体域）并立即热重载重连，通过 Supervisor API 持久化。
 >
 > **App 1.4.0 追加需求（同日）已实现**：实体分类、自定义开关/状态显示并与设备实体匹配、实体与设备搜索、本地 SQLite 记忆配置、移除单独的“快捷示例 · 一键开关灯”。
 >
@@ -48,10 +50,18 @@ HA Relay 是一个**应用层中继**：Android App 通过账号密码登录自�
 | 增加 HAOS 在不在线的指示效果 | 页面顶部新增 HAOS 设备状态条：每个设备一个胶囊，绿色圆点+“在线”或灰色圆点+“离线”，离线设备胶囊为灰底；每个自定义控件也显示所属 HAOS 的圆点/在线或离线文字，离线设备的开关自动禁用 | 已完成 |
 | HAOS 加载项掉线没有自动重连 | 加载项 0.3.1：接收消息增加 `heartbeat_timeout_s`（默认 60 秒）超时，半开连接会被关闭并重连；心跳发送异常容错；`FatalBridgeError`（hello 拒绝/协议不匹配等）不再导致进程退出，而是记录错误后按指数退避持续重试。0.3.2 移除无效的 `watchdog: true`（HA 中该键要求 URL 字符串，布尔值导致仓库无法加载、加载项搜不到）；需要崩溃重启可在加载项页面打开 Watchdog 开关 | 已完成 |
 
+### 2.3 UI 重设计 / 侧边栏 / 权限控制（2026-12-29 后续）
+
+| 用户要求 | 实现 | 状态 |
+|---|---|---|
+| 问 UI 库 + 两边 UI 太丑 | **Flutter**：引入 `flex_color_scheme: 8.4.0`（`FlexThemeData.light(scheme: FlexScheme.shadBlue)` + 自定义输入框/卡片/按钮/对话框/底部弹层主题），重做登录页渐变背景与卡片、设备页渐变同步卡、自定义胶囊式“我的面板/全部实体”切换、分类/设备胶囊、带阴影的控件卡与实体卡、状态胶囊；保持所有交互与键值不变（31 个 Flutter 测试继续通过）。可选替代库：`shadcn_ui`、`forui`、`fluent_ui`（当前 Flutter 3.38.5 需使用旧版本，如 `shadcn_ui 0.39.13` / `forui 0.17.0`）。**服务器**：用 **Tailwind CSS 4**（`server/dashboard_src`，npm 构建到 `server/relay/static/dashboard.css`）重写监控台页面全部布局与样式；aiohttp 新增 `GET /static/dashboard.css`，CSP `style-src 'self' 'unsafe-inline'`；保留原有 JS 逻辑与全部元素 ID，离线可用（不引用 CDN）；卡片/统计/筛选/搜索/空状态/登录页全部重新设计 | 已完成 |
+| HAOS 中让应用显示在侧边栏 | 加载项 `config.yaml` 启用 `ingress: true`、`ingress_port: 8099`、`panel_icon: mdi:home-lightning-bolt`、`panel_title: HA Relay`、`panel_admin: true`（仅管理员可见）；新增 `ingress.py`（标准库 ThreadingHTTPServer，后台线程）与自包含 `panel.html`（自动适配 ingress 前缀路径、深浅色模式），提供 `/api/status`、`/api/config` 接口；`__main__.py` 改为启动 `BridgeRuntime` + ingress 服务 | 已完成 |
+| 权限控制、配置等内容 | 新增选项 `read_only`（默认 false：开启后禁止所有服务调用，只允许读取状态/实体）与 `allowed_domains`（可选逗号分隔域白名单，留空=全部；填写后 `states.list` 只返回这些域的实体，`state.get`/服务动作也做域校验，`homeassistant.*` 动作对允许域实体放行）；加载项 `bridge.py` 增加 `BridgeState` 记录连接状态/最近错误/实体数，`runtime.py` 实现配置校验、写入 `/data/options.json`、调用 `http://supervisor/addons/self/options` 持久化到 Supervisor、通过事件热重启中继连接（无需重启加载项）；侧边栏面板可查看状态并在线修改上述全部配置；`config.yaml` 增加 `hassio_api: true` | 已完成 |
+
 ## 3. 当前架构（简化版）
 
 ```text
-Android App (Flutter 1.5.0)
+Android App (Flutter 1.6.0)
   │  HTTP/HTTPS：只填服务器地址（裸 IP:端口 默认 http）+ 用户名 + 密码
   │  POST /api/v1/login → 会话令牌
   │  GET  /api/v1/devices
@@ -78,7 +88,9 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 
 ## 4. 各组件现状
 
-### 4.1 中继服务器 `server/relay/`（2.0.0）
+### 4.1 中继服务器 `server/relay/`（2.1.0）
+
+- 2.1.0：监控台改为 Tailwind CSS 4 构建样式；`app.py` 新增 `GET /static/dashboard.css` 静态样式路由（`relay/static/dashboard.css` 随镜像打包）；CSP 允许同源样式；`dashboard.html` 使用新 Tailwind 结构但保留原有全部 JS 逻辑/ID；新增 `server/dashboard_src/`（`input.css`、`package.json`，`npm run build` 生成压缩 CSS）。
 
 - `POST /api/v1/login`：JSON `{username,password}`，常量时间比较；成功返回 `{ok, token, user}`；失败 `401 invalid_credentials`。
 - 会话令牌：payload `{u, exp, n}` + HMAC-SHA256 签名，密钥由 `RELAY_USERNAME`/`RELAY_PASSWORD` 派生；修改密码后旧令牌失效，令牌无需落库。
@@ -90,12 +102,21 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - 移除了：bootstrap 种子、用户/权限表、token 哈希、`RELAY_ADMIN_TOKEN`、`RELAY_BOOTSTRAP_FILE`、白名单校验、动作域一致限制、固定动作集合。
 - 测试：`server/tests` 共 24 个（`python -m unittest discover -s tests -v`），覆盖登录/鉴权、设备自动注册、states.list、任意服务动作、参数校验、未知/离线/超时、幂等、连接替换、心跳超时、hello 拒绝、旧库迁移、加载项单测/端到端、监控台页面与总览。
 
-### 4.2 网页监控台 `server/relay/dashboard.html`
+### 4.2 网页监控台 `server/relay/dashboard.html` + `static/dashboard.css`
 
+- 2.1.0 视觉重设计：Tailwind CSS 4 + 自定义状态样式（`.sync-chip`、`.filter-button.is-active`、`.device-card.is-offline`、`.status-pill`、`.spinner` 等保留给 JS 动态切换），毛玻璃卡片、渐变背景、统计图标块、圆角面板、新登录页；样式本地打包，不依赖外网。
 - 登录表单改为**用户名 + 密码**，先调用 `/api/v1/login` 获取会话令牌（保存在 `sessionStorage`），再调用 `/api/v1/overview`。
 - 设备卡片不再显示“允许控制的实体”列表；保留总数/在线/离线/在线率/最近同步、设备名称与 ID、在线状态、最近心跳、已在线时长、搜索与筛选、每 5 秒刷新、退出登录。
 
-### 4.3 HAOS 加载项 `ha_relay_bridge/`（0.3.1）
+### 4.3 HAOS 加载项 `ha_relay_bridge/`（0.4.0）
+
+- 0.4.0：`config.yaml` 增加 ingress 侧边栏面板（`ingress: true`、`ingress_port: 8099`、`panel_icon`、`panel_title: HA Relay`、`panel_admin: true`）、`hassio_api: true`、新选项 `read_only: false` 与 `allowed_domains: ""`；包版本 `__init__.__version__ = "0.4.0"`。
+- 新增 `ingress.py`：标准库 `ThreadingHTTPServer` 后台线程监听 8099，提供 `GET /`（自包含 `panel.html`）、`GET /api/status`、`GET /api/config`、`GET /api/health`、`POST /api/config`；兼容 ingress 前缀路径。
+- 新增 `panel.html`：中继连接状态/设备 ID/最近错误/权限模式/实体数展示 + 表单编辑 `relay_url`、`device_name`、`read_only`、`allowed_domains`；保存后显示持久化结果并自动刷新状态；支持深色模式。
+- 新增 `runtime.py`：`BridgeRuntime` 读取 `/data/options.json` 启动 `RelayBridge`；配置更新时校验（`load_settings_from_options`）、原子写入 options.json、用 `http://supervisor/addons/self/options`（Bearer `SUPERVISOR_TOKEN`）持久化到 Supervisor、通过 `asyncio.Event` 取消旧连接任务并按新配置立即重连；记录最近错误/重载错误。`__main__.py` 改用 `BridgeRuntime` + `IngressServer`（`RELAY_INGRESS_PORT` 可覆盖端口）。
+- `config.py`：新增 `read_only` 布尔解析、`allowed_domains` 解析（逗号字符串/列表、去重、域名正则校验）、`load_settings_from_options` 供运行时校验复用。
+- `bridge.py`：新增线程安全 `BridgeState` 并在连接/断开/异常/`states.list` 时更新，供侧边栏状态 API 读取；`_execute` 强制执行 `read_only`（拒绝所有服务调用，返回 `read_only`）与 `allowed_domains`（过滤 `states.list`，拒绝不允许域的 `state.get` 与服务动作，`homeassistant.*` 对允许域实体放行）。
+- 测试：新增配置权限解析、只读/域白名单执行、Runtime 配置更新与校验、Ingress HTTP 面板与配置 API 测试（Python 测试共 32 个）。
 
 - 自动重连增强：`BridgeSettings.heartbeat_timeout_s`（环境变量/选项 `HEARTBEAT_TIMEOUT_S`，默认 60 秒）；`_serve` 的 `ws.recv()` 使用 `asyncio.wait_for(timeout=heartbeat_timeout_s)`，超时抛 `ConnectionError` 触发重连；心跳发送循环捕获断线异常并退出；`run_forever` 对 `FatalBridgeError` 只记错误并继续退避重试，不再终止进程。版本号 `0.3.2`（修复 0.3.1 的无效 `watchdog: true` 配置，导致仓库校验失败），`CHANGELOG.md`/`README.md` 已更新。
 - `config.yaml` 选项：`relay_url`（`str`）、`device_name`（`str?`）；无 token/白名单。
@@ -105,7 +126,9 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - `bridge.py`：协议版本 2；`hello` 只含 `device_id`、`name`；`states.list` 返回全部实体；`state.get` 读单个状态；其他 `<域>.<服务>` 先调用服务再读回状态；动作与 entity_id 只做格式校验。
 - 文档：`ha_relay_bridge/README.md`、`CHANGELOG.md` 已更新到 0.3.0。
 
-### 4.4 Android App `app/`（1.5.0+7）
+### 4.4 Android App `app/`（1.6.0+8）
+
+- 1.6.0：引入 `flex_color_scheme: 8.4.0`，`_buildTheme` 使用 `FlexThemeData.light(scheme: FlexScheme.shadBlue, useMaterial3: true)` + 自定义输入框/卡片/按钮/对话框/底部弹层/提示条主题；登录页改为渐变背景 + 毛玻璃风白卡 + 渐变图标；设备页改为渐变背景、渐变同步卡（白色同步按钮）、自定义 AnimatedContainer 胶囊式标签切换（`_ViewTabButton`）、蓝底选中胶囊分类/设备、带阴影与渐变图标的控件卡片、卡片化实体行、在线设备胶囊绿点/灰点。功能、文案和测试键值保持不变。
 
 - 登录记忆与自动登录：`SavedConnection` 持久化 `password` 与会话令牌，SQLite 数据库升级到版本 2（`connection.password` 列、`meta` 表）；`ConnectPage` 启动时先显示“正在自动登录…”加载页，加载已保存的连接并自动登录（优先用已保存密码重新登录，其次用令牌），成功后直接进入设备页；自动登录网络失败时保留预填的地址/用户名/密码于登录页，点一次按钮即可重试；401 时清除失效密码/令牌并提示；退出登录后仅保留地址与用户名。新增 `AppStore.loadLastSyncedAt/saveLastSyncedAt`（Memory 与 SQLite 均实现）。
 - 移除自动刷新：删除 `autoRefreshInterval`、定时器、前后台生命周期自动同步以及自动刷新开关；`DevicesPage` 初始化只加载本地 `categories/controls/snapshot/lastSyncedAt`，不调用网络；新增 `_sync()` 手动同步（“同步”按钮/下拉刷新/失败横幅“重试”），成功后保存快照与上次同步时间；切换控件状态后也会更新本地快照。
@@ -155,13 +178,14 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 | 2026-12-29 上午 | 总结文档 | `docs/project-summary.md` 记录进度与待办 |
 | 2026-12-29 | 实施大简化 | 服务器 2.0.0、加载项 0.3.0、App 1.3.0+5；移除 token/白名单/bootstrap/Caddy，新增账号密码、自动注册、全部实体、HTTP 直连；24 Python 测试 + 22 Flutter 测试通过；CI 三项成功，发布 `app-v1.3.0` |
 | 2026-12-29 | App 面板增强 | App 1.4.0+6：自定义分类、自定义开关/状态显示并匹配实体、实体/设备搜索、本地 SQLite 持久化、自动登录、移除快捷示例；27 个 Flutter 测试通过；CI run 52441938578 发布 `app-v1.4.0` |
-| 2026-12-29 | 登录/同步/指示优化 + 加载项重连 | App 1.5.0+7：登录信息（含密码）本地记忆与自动登录、手动同步+本地缓存、移除轮询、HAOS 在线指示、长名称换行、普通文本输入优化；加载项 0.3.1：心跳超时重连、握手拒绝重试、watchdog；26 Python + 31 Flutter 测试通过 |
+| 2026-12-29 | 登录/同步/指示优化 + 加载项重连 | App 1.5.0+7：登录信息（含密码）本地记忆与自动登录、手动同步+本地缓存、移除轮询、HAOS 在线指示、长名称换行、普通文本输入优化；加载项 0.3.1：心跳超时重连、握手拒绝重试；0.3.2 修复无效 watchdog 配置；26/27 Python + 31 Flutter 测试通过 |
+| 2026-12-29 | UI 重设计 + HAOS 侧边栏与权限 | App 1.6.0+8（flex_color_scheme 重设计）；服务器 2.1.0（Tailwind CSS 4 监控台）；加载项 0.4.0（ingress 侧边栏面板、read_only/allowed_domains 权限、在线修改配置热重载、Supervisor 持久化）；Python 32 测试 + Flutter 31 测试通过 |
 
 ## 6. 已验证与未验证
 
 ### 6.1 本机已验证
 
-- `cd server && python -m unittest discover -s tests -v` → 26 个通过（新增加载项心跳接收超时重连、握手拒绝后持续重试测试）。
+- `cd server && python -m unittest discover -s tests -v` → 32 个通过（含新增配置权限解析、只读/域白名单执行、Runtime 选项校验与更新、Ingress 面板与配置 API、监控台 CSS 路由测试）。
 - `cd app && flutter analyze` → 无问题；`flutter test` → 31 个通过（覆盖登录密码/会话保存与自动登录、预填重试、手动同步与缓存、同步失败保留缓存、在线/离线指示、长名称换行等；SQLite 原生插件在真机/模拟器上运行，widget 测试使用内存实现的内存数据库接口，不直接测原生 sqflite）。
 - 服务器测试包含真实加载项代码对假 HA API 的端到端测试（登录、自动注册、`states.list` 全部实体、灯/开关/风扇/homeassistant 服务调用、并发请求）。
 - 2026-12-29 推送简化版到 `main` 后的 GitHub Actions（提交 `bfb64bd`）三项全部成功：

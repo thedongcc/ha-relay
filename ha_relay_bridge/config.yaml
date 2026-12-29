@@ -1,5 +1,5 @@
 name: "HA Relay Bridge"
-version: "0.3.2"
+version: "0.4.0"
 slug: "ha_relay_bridge"
 description: "Outbound WebSocket bridge that connects your Home Assistant to the HA Relay app."
 url: "https://github.com/thedongcc/ha-relay/tree/main/ha_relay_bridge"
@@ -10,10 +10,20 @@ arch:
 startup: "application"
 boot: "auto"
 init: false
+ingress: true
+ingress_port: 8099
+panel_icon: "mdi:home-lightning-bolt"
+panel_title: "HA Relay"
+panel_admin: true
+hassio_api: true
 homeassistant_api: true
 options:
   relay_url: ""
   device_name: "Home Assistant"
+  read_only: false
+  allowed_domains: ""
 schema:
   relay_url: "str"
   device_name: "str?"
+  read_only: "bool"
+  allowed_domains: "str?"
