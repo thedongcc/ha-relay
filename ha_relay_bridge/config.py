@@ -60,6 +60,7 @@ class BridgeSettings:
     reconnect_min_s: float = 1.0
     reconnect_max_s: float = 30.0
     default_ping_interval_s: float = 20.0
+    heartbeat_timeout_s: float = 60.0
 
     def __post_init__(self) -> None:
         if not self.device_id or not DEVICE_ID_RE.fullmatch(self.device_id):
@@ -69,7 +70,12 @@ class BridgeSettings:
             raise ValueError("relay_url must resolve to a ws:// or wss:// URL")
         if not self.device_name.strip():
             raise ValueError("device_name must not be empty")
-        if self.ha_timeout_s <= 0 or self.reconnect_min_s <= 0 or self.reconnect_max_s < self.reconnect_min_s:
+        if (
+            self.ha_timeout_s <= 0
+            or self.reconnect_min_s <= 0
+            or self.reconnect_max_s < self.reconnect_min_s
+            or self.heartbeat_timeout_s <= 0
+        ):
             raise ValueError("timeouts and reconnect delays must be positive")
         if not self.ha_url.startswith(("http://", "https://")):
             raise ValueError("ha_url must start with http:// or https://")
@@ -165,5 +171,9 @@ def load_settings(
         reconnect_max_s=_positive_float(pick("RECONNECT_MAX_S", "reconnect_max_s", 30.0), "reconnect_max_s"),
         default_ping_interval_s=_positive_float(
             pick("PING_INTERVAL_S", "ping_interval_s", 20.0), "ping_interval_s"
+        ),
+        heartbeat_timeout_s=_positive_float(
+            pick("HEARTBEAT_TIMEOUT_S", "heartbeat_timeout_s", 60.0),
+            "heartbeat_timeout_s",
         ),
     )

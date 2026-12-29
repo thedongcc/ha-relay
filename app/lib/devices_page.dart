@@ -59,17 +59,11 @@ class DevicesPage extends StatefulWidget {
     required this.api,
     required this.store,
     required this.initialListing,
-    this.autoRefreshInterval = defaultAutoRefreshInterval,
   });
-
-  static const Duration defaultAutoRefreshInterval = Duration(seconds: 10);
 
   final RelayApiClient api;
   final AppStore store;
   final DeviceListing initialListing;
-
-  /// Set to null to disable polling (for example in widget tests).
-  final Duration? autoRefreshInterval;
 
   @override
   State<DevicesPage> createState() => _DevicesPageState();
@@ -91,7 +85,7 @@ class _FailedCommand {
   final String message;
 }
 
-class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
+class _DevicesPageState extends State<DevicesPage> {
   late RelayUser _user;
   late List<RelayDevice> _devices;
   final Map<String, EntityState> _states = {};
@@ -103,11 +97,8 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   List<ControlCategory> _categories = [];
   List<CustomControl> _controls = [];
 
-  Timer? _autoRefreshTimer;
   DateTime? _lastSyncedAt;
-  bool _refreshing = false;
-  bool _autoRefreshEnabled = true;
-  bool _paused = false;
+  bool _syncing = false;
   String? _listError;
   _FailedCommand? _lastFailed;
 
@@ -121,25 +112,13 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
 
   String _stateKey(String deviceId, String entityId) => '$deviceId|$entityId';
 
-  bool get _autoRefreshAvailable {
-    final interval = widget.autoRefreshInterval;
-    return interval != null && interval > Duration.zero;
-  }
-
   int get _onlineDeviceCount => _devices.where((device) => device.online).length;
-
-  String _clockLabel(DateTime time) {
-    String twoDigits(int value) => value.toString().padLeft(2, '0');
-    return '${twoDigits(time.hour)}:${twoDigits(time.minute)}:${twoDigits(time.second)}';
-  }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _user = widget.initialListing.user;
     _devices = widget.initialListing.devices;
-    _scheduleAutoRefreshTimer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(_bootstrap());
@@ -149,9 +128,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _autoRefreshTimer?.cancel();
     _searchController.dispose();
-    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -160,12 +137,14 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
       final categories = await _store.listCategories();
       final controls = await _store.listControls();
       final snapshot = await _store.loadSnapshot();
+      final lastSynced = await _store.loadLastSyncedAt();
       if (!mounted) {
         return;
       }
       setState(() {
         _categories = categories;
         _controls = controls;
+        _lastSyncedAt = lastSynced;
         if (snapshot.devices.isNotEmpty) {
           final fresh = {for (final device in _devices) device.deviceId: device};
           _devices = snapshot.devices
@@ -186,72 +165,19 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         });
       });
     } catch (_) {
-      // Local storage is best effort; live data below still works.
-    }
-    if (!mounted) {
-      return;
-    }
-    await _refresh(automatic: true);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    final paused = state != AppLifecycleState.resumed;
-    if (paused == _paused) {
-      return;
-    }
-    _paused = paused;
-    if (paused) {
-      _autoRefreshTimer?.cancel();
-      _autoRefreshTimer = null;
-    } else if (_autoRefreshEnabled) {
-      _scheduleAutoRefreshTimer();
-      unawaited(_refresh(automatic: true));
+      // Local storage is best effort; the page still works without it.
     }
   }
 
-  void _scheduleAutoRefreshTimer() {
-    _autoRefreshTimer?.cancel();
-    _autoRefreshTimer = null;
-    final interval = widget.autoRefreshInterval;
-    if (!_autoRefreshEnabled ||
-        _paused ||
-        interval == null ||
-        interval <= Duration.zero) {
-      return;
-    }
-    _autoRefreshTimer = Timer.periodic(interval, (_) {
-      if (mounted) {
-        unawaited(_refresh(automatic: true));
-      }
-    });
-  }
-
-  void _toggleAutoRefresh(bool enabled) {
-    if (!_autoRefreshAvailable) {
-      return;
-    }
-    setState(() => _autoRefreshEnabled = enabled);
-    if (enabled) {
-      _scheduleAutoRefreshTimer();
-      if (!_paused) {
-        unawaited(_refresh(automatic: true));
-      }
-    } else {
-      _autoRefreshTimer?.cancel();
-      _autoRefreshTimer = null;
-    }
-  }
-
-  Future<void> _refresh({bool automatic = false}) async {
-    if (_refreshing) {
+  /// Manual sync: fetches devices + entities, then stores the result locally.
+  Future<void> _sync() async {
+    if (_syncing) {
       return;
     }
     setState(() {
-      _refreshing = true;
-      if (!automatic) {
-        _listError = null;
-      }
+      _syncing = true;
+      _listError = null;
+      _lastFailed = null;
     });
     try {
       final listing = await _api.listDevices();
@@ -262,31 +188,29 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         _user = listing.user;
         _devices = listing.devices;
         _listError = null;
-        if (!automatic) {
-          _lastFailed = null;
-        }
       });
-      await _loadAllStates(silent: automatic);
+      await _loadAllStates();
       if (!mounted) {
         return;
       }
-      setState(() => _lastSyncedAt = DateTime.now());
-      unawaited(_persistSnapshot());
+      final now = DateTime.now();
+      setState(() {
+        _lastSyncedAt = now;
+        _syncing = false;
+      });
+      unawaited(_persistSnapshot(now));
     } catch (error) {
       if (!mounted) {
         return;
       }
       setState(() {
+        _syncing = false;
         _listError = _describe(error);
       });
-    } finally {
-      if (mounted) {
-        setState(() => _refreshing = false);
-      }
     }
   }
 
-  Future<void> _loadAllStates({bool silent = false}) async {
+  Future<void> _loadAllStates() async {
     for (final device in _devices) {
       if (!device.online) {
         continue;
@@ -306,7 +230,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
           }
         });
       } catch (error) {
-        _handleFailure(error, deviceId: device.deviceId, quiet: silent);
+        _handleFailure(error, deviceId: device.deviceId, quiet: true);
       }
     }
   }
@@ -328,7 +252,19 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
     return result;
   }
 
-  Future<void> _persistSnapshot() async {
+  Future<void> _persistSnapshot(DateTime syncedAt) async {
+    try {
+      await _store.saveSnapshot(
+        List<RelayDevice>.of(_devices),
+        _currentEntitiesByDevice(),
+      );
+      await _store.saveLastSyncedAt(syncedAt);
+    } catch (_) {
+      // Ignore cache write failures.
+    }
+  }
+
+  Future<void> _persistStateOnly() async {
     try {
       await _store.saveSnapshot(
         List<RelayDevice>.of(_devices),
@@ -398,7 +334,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         _states[key] = state;
         _lastFailed = null;
       });
-      unawaited(_persistSnapshot());
+      unawaited(_persistStateOnly());
     } catch (error) {
       _handleFailure(
         error,
@@ -521,13 +457,24 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
     return null;
   }
 
+  String _syncTimeLabel(DateTime time) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    final clock = '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
+    final now = DateTime.now();
+    if (time.year == now.year &&
+        time.month == now.month &&
+        time.day == now.day) {
+      return clock;
+    }
+    return '${two(time.month)}-${two(time.day)} $clock';
+  }
+
   Future<void> _logout() async {
     try {
       await _store.saveConnection(
         SavedConnection(
           baseUrl: _api.baseUrl,
           username: _user.userId,
-          token: '',
         ),
       );
     } catch (_) {
@@ -676,21 +623,6 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
           ],
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 2),
-            child: IconButton(
-              key: const Key('refresh-list-button'),
-              tooltip: '刷新',
-              onPressed: _refreshing ? null : _refresh,
-              icon: _refreshing
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2.2),
-                    )
-                  : const Icon(Icons.sync_rounded),
-            ),
-          ),
           IconButton(
             key: const Key('logout-button'),
             tooltip: '退出登录',
@@ -701,12 +633,12 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(3),
-          child: _refreshing
+          child: _syncing
               ? const LinearProgressIndicator(minHeight: 2.5)
               : const SizedBox(height: 2.5),
         ),
       ),
-      body: RefreshIndicator(onRefresh: () => _refresh(), child: _buildBody()),
+      body: RefreshIndicator(onRefresh: _sync, child: _buildBody()),
     );
   }
 
@@ -724,6 +656,8 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
           const SizedBox(height: 10),
         ],
         _buildSyncSummary(),
+        const SizedBox(height: 10),
+        _buildDeviceStatusBar(),
         const SizedBox(height: 12),
         _buildSearchField(),
         const SizedBox(height: 10),
@@ -734,6 +668,133 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         else
           ..._buildEntityChildren(),
       ],
+    );
+  }
+
+  Widget _buildSyncSummary() {
+    final syncText = _syncing
+        ? '正在同步…'
+        : _lastSyncedAt == null
+        ? '尚未同步，点击右侧按钮手动同步'
+        : '上次同步 ${_syncTimeLabel(_lastSyncedAt!)}（已保存到本地）';
+
+    return Container(
+      key: const Key('sync-summary-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE3E9F1)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: const Color(0xFFEAF2FF),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(
+              _syncing ? Icons.sync_rounded : Icons.cloud_done_outlined,
+              color: const Color(0xFF2563EB),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '在线设备 $_onlineDeviceCount / ${_devices.length}',
+                  key: const Key('online-device-summary'),
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF10233F),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  syncText,
+                  key: const Key('last-sync-label'),
+                  softWrap: true,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    height: 1.35,
+                    color: Color(0xFF475569),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: const Key('sync-button'),
+            onPressed: _syncing ? null : _sync,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              textStyle: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            child: _syncing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text('同步'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeviceStatusBar() {
+    return Container(
+      key: const Key('device-status-bar'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE3E9F1)),
+      ),
+      child: _devices.isEmpty
+          ? const Text(
+              '暂无已同步的 HAOS 设备',
+              style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+            )
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  const Text(
+                    'HAOS',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.5,
+                      color: Color(0xFF94A3B8),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  for (final device in _devices)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: _DeviceStatusPill(device: device),
+                    ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -783,7 +844,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   }
 
   List<Widget> _buildPanelChildren() {
-    if (_devices.isEmpty) {
+    if (_devices.isEmpty && _controls.isEmpty) {
       return const [_EmptyDevicesHint()];
     }
     final query = _query.trim().toLowerCase();
@@ -808,7 +869,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         _buildEmptyPanel(
           title: '还没有自定义控件',
           message:
-              '去“全部实体”里搜索并选择实体，添加为开关或状态显示。设置会保存到本机数据库，下次打开自动恢复。',
+              '去“全部实体”里搜索或选择设备，点实体右侧的“+”添加为开关或状态显示。配置保存在本机数据库，下次打开自动恢复。',
           actionLabel: '去添加控件',
           actionKey: const Key('go-entities-button'),
           onAction: () => setState(() => _tabIndex = 1),
@@ -909,7 +970,11 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 14),
-          OutlinedButton(key: actionKey, onPressed: onAction, child: Text(actionLabel)),
+          OutlinedButton(
+            key: actionKey,
+            onPressed: onAction,
+            child: Text(actionLabel),
+          ),
         ],
       ),
     );
@@ -929,7 +994,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
     final stateLabel = state != null
         ? entityStateLabel(state)
         : deviceOnline
-        ? (loaded && !known ? '实体不存在' : '等待同步')
+        ? (loaded && !known ? '实体不存在' : '尚未同步')
         : '设备离线';
     final canToggle =
         control.kind == ControlKind.toggle &&
@@ -937,104 +1002,141 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         state != null &&
         known &&
         !busy;
-    final subtitle =
-        '$deviceName · ${control.entityId}\n$stateLabel${categoryName != null ? ' · $categoryName' : ''}';
+    final meta =
+        '${control.entityId} · $stateLabel${categoryName != null ? ' · $categoryName' : ''}';
 
-    return Card(
+    return Container(
       key: ValueKey('control-card-${control.deviceId}|${control.entityId}'),
       margin: const EdgeInsets.only(bottom: 10),
-      child: ListTile(
-        contentPadding: const EdgeInsets.fromLTRB(14, 6, 4, 6),
-        leading: Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: const Color(0xFFEAF2FF),
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: Icon(
-            control.kind == ControlKind.toggle
-                ? Icons.toggle_on_outlined
-                : domainIcon(control.entityId.split('.').first),
-            color: const Color(0xFF2563EB),
-            size: 23,
-          ),
-        ),
-        title: Text(
-          control.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            color: Color(0xFF10233F),
-          ),
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: Text(
-            subtitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 12,
-              height: 1.35,
-              color: Color(0xFF64748B),
+      padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE3E9F1)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: const Color(0xFFEAF2FF),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(
+              control.kind == ControlKind.toggle
+                  ? Icons.toggle_on_outlined
+                  : domainIcon(control.entityId.split('.').first),
+              color: const Color(0xFF2563EB),
+              size: 23,
             ),
           ),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (control.kind == ControlKind.toggle)
-              Switch(
-                key: ValueKey(
-                  'control-switch-${control.deviceId}|${control.entityId}',
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  control.title,
+                  softWrap: true,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                    color: Color(0xFF10233F),
+                  ),
                 ),
-                value: state?.isOn ?? false,
-                onChanged: canToggle
-                    ? (value) => _toggleControl(control, value)
-                    : null,
-              )
-            else
-              Container(
-                key: ValueKey(
-                  'control-status-${control.deviceId}|${control.entityId}',
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: deviceOnline
+                            ? const Color(0xFF16A34A)
+                            : const Color(0xFF94A3B8),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        '$deviceName · ${deviceOnline ? '在线' : '离线'}',
+                        softWrap: true,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: deviceOnline
+                              ? const Color(0xFF166534)
+                              : const Color(0xFF64748B),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                constraints: const BoxConstraints(maxWidth: 92),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(99),
-                ),
-                child: Text(
-                  stateLabel,
-                  maxLines: 1,
+                const SizedBox(height: 3),
+                Text(
+                  meta,
+                  softWrap: true,
+                  maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF334155),
+                    height: 1.35,
+                    color: Color(0xFF64748B),
                   ),
                 ),
-              ),
-            IconButton(
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          if (control.kind == ControlKind.toggle)
+            Switch(
               key: ValueKey(
-                'control-edit-${control.deviceId}|${control.entityId}',
+                'control-switch-${control.deviceId}|${control.entityId}',
               ),
-              tooltip: '编辑控件',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.edit_outlined, size: 20),
-              onPressed: () => _openControlDialog(
-                deviceId: control.deviceId,
-                entityId: control.entityId,
+              value: state?.isOn ?? false,
+              onChanged: canToggle
+                  ? (value) => _toggleControl(control, value)
+                  : null,
+            )
+          else
+            Container(
+              key: ValueKey(
+                'control-status-${control.deviceId}|${control.entityId}',
+              ),
+              constraints: const BoxConstraints(maxWidth: 96),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text(
+                stateLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF334155),
+                ),
               ),
             ),
-          ],
-        ),
+          IconButton(
+            key: ValueKey(
+              'control-edit-${control.deviceId}|${control.entityId}',
+            ),
+            tooltip: '编辑控件',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.edit_outlined, size: 20),
+            onPressed: () => _openControlDialog(
+              deviceId: control.deviceId,
+              entityId: control.entityId,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1082,6 +1184,16 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
       const SizedBox(height: 12),
     ];
 
+    if (_lastSyncedAt == null) {
+      children.add(
+        _buildEntityHintCard(
+          title: '尚未同步设备与实体',
+          message: '点击上方“同步”按钮，从服务器获取设备和全部实体并保存到本地；同步后可随时离线查看。',
+        ),
+      );
+      return children;
+    }
+
     if (_entityDeviceFilter == null && query.isEmpty) {
       children.add(
         _buildEntityHintCard(
@@ -1119,7 +1231,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
         _buildEntityHintCard(
           title: '没有找到匹配的实体',
           message:
-              '可以换个关键词，或切换到其他设备；如果设备刚上线，请稍等同步完成或点右上角刷新。',
+              '可以换个关键词，或切换到其他设备；如果设备刚上线或刚修改过实体，请点击上方“同步”刷新本地数据。',
         ),
       );
       return children;
@@ -1186,95 +1298,6 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildSyncSummary() {
-    final interval = widget.autoRefreshInterval;
-    final available = _autoRefreshAvailable;
-    final enabled = available && _autoRefreshEnabled;
-    final syncedAt = _lastSyncedAt;
-    final syncLabel = _refreshing
-        ? '正在同步设备状态…'
-        : syncedAt == null
-        ? '等待首次同步…'
-        : '最近同步 ${_clockLabel(syncedAt)}';
-    final autoLabel = !available
-        ? '自动刷新未启用'
-        : !_autoRefreshEnabled
-        ? '自动刷新已暂停'
-        : '每 ${interval!.inSeconds} 秒自动刷新';
-
-    return Container(
-      key: const Key('sync-summary-card'),
-      padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFE3E9F1)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: const Color(0xFFEAF2FF),
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: Icon(
-              _refreshing ? Icons.sync_rounded : Icons.cloud_done_outlined,
-              color: const Color(0xFF2563EB),
-              size: 22,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '在线设备 $_onlineDeviceCount / ${_devices.length}',
-                  key: const Key('online-device-summary'),
-                  style: const TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF10233F),
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  syncLabel,
-                  key: const Key('last-sync-label'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFF475569),
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  autoLabel,
-                  key: const Key('auto-refresh-label'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF7C8BA1),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Switch(
-            key: const Key('auto-refresh-switch'),
-            value: enabled,
-            onChanged: available ? _toggleAutoRefresh : null,
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildListErrorBanner() {
     final colors = Theme.of(context).colorScheme;
     return Container(
@@ -1294,7 +1317,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '刷新失败：$_listError',
+              '同步或刷新失败：$_listError',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: colors.onErrorContainer,
                 height: 1.4,
@@ -1302,7 +1325,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
             ),
           ),
           TextButton(
-            onPressed: _refreshing ? null : _refresh,
+            onPressed: _syncing ? null : _sync,
             child: const Text('重试'),
           ),
         ],
@@ -1362,6 +1385,75 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   }
 }
 
+class _DeviceStatusPill extends StatelessWidget {
+  const _DeviceStatusPill({required this.device});
+
+  final RelayDevice device;
+
+  @override
+  Widget build(BuildContext context) {
+    final online = device.online;
+    final dotColor = online
+        ? const Color(0xFF16A34A)
+        : const Color(0xFF94A3B8);
+    return Container(
+      key: ValueKey('device-status-${device.deviceId}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: online ? const Color(0xFFECFDF5) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(
+          color: online ? const Color(0xFFBBF7D0) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: dotColor,
+              boxShadow: online
+                  ? [
+                      BoxShadow(
+                        color: dotColor.withValues(alpha: 0.35),
+                        blurRadius: 4,
+                        spreadRadius: 1,
+                      ),
+                    ]
+                  : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            device.name,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: online
+                  ? const Color(0xFF166534)
+                  : const Color(0xFF64748B),
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            online ? '在线' : '离线',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              color: online
+                  ? const Color(0xFF15803D)
+                  : const Color(0xFF64748B),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _EmptyDevicesHint extends StatelessWidget {
   const _EmptyDevicesHint();
 
@@ -1400,7 +1492,7 @@ class _EmptyDevicesHint extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            '请确认 HAOS 中的 HA Relay Bridge 加载项已填写本服务器地址并启动；加载项连接后会自动出现在这里，然后下拉或点右上角刷新。',
+            '请确认 HAOS 中的 HA Relay Bridge 加载项已填写本服务器地址并启动；然后点击上方“同步”按钮获取设备列表并保存到本地。',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
@@ -1449,58 +1541,88 @@ class EntityTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final value = state == null ? '状态未知' : entityStateLabel(state);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
-      child: ListTile(
-        key: ValueKey('entity-row-$deviceId|$entityId'),
-        dense: true,
-        contentPadding: const EdgeInsets.only(left: 6, right: 0),
-        horizontalTitleGap: 10,
-        minLeadingWidth: 0,
-        leading: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: const Color(0xFFF1F5F9),
-            borderRadius: BorderRadius.circular(12),
+    return Container(
+      key: ValueKey('entity-row-$deviceId|$entityId'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE3E9F1)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              domainIcon(_domain),
+              size: 21,
+              color: deviceOnline
+                  ? const Color(0xFF475569)
+                  : const Color(0xFF94A3B8),
+            ),
           ),
-          child: Icon(
-            domainIcon(_domain),
-            size: 21,
-            color: deviceOnline
-                ? const Color(0xFF475569)
-                : const Color(0xFF94A3B8),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _title,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: deviceOnline
+                        ? const Color(0xFF12253F)
+                        : const Color(0xFF94A3B8),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  entityId,
+                  softWrap: true,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: Color(0xFF7C8BA1),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$value · $deviceName · ${deviceOnline ? '在线' : '离线'}',
+                  softWrap: true,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: Color(0xFF64748B),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        title: Text(
-          _title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 14.5,
-            fontWeight: FontWeight.w600,
-            color: deviceOnline
-                ? const Color(0xFF12253F)
-                : const Color(0xFF94A3B8),
+          IconButton(
+            key: ValueKey('entity-add-$deviceId|$entityId'),
+            tooltip: hasControl ? '编辑控件' : '添加控件',
+            icon: Icon(
+              hasControl
+                  ? Icons.tune_rounded
+                  : Icons.add_circle_outline_rounded,
+              color: hasControl
+                  ? const Color(0xFF16A34A)
+                  : const Color(0xFF2563EB),
+            ),
+            onPressed: onAdd,
           ),
-        ),
-        subtitle: Text(
-          '$entityId · $value · $deviceName${deviceOnline ? '' : '（离线）'}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-        ),
-        trailing: IconButton(
-          key: ValueKey('entity-add-$deviceId|$entityId'),
-          tooltip: hasControl ? '编辑控件' : '添加控件',
-          icon: Icon(
-            hasControl ? Icons.tune_rounded : Icons.add_circle_outline_rounded,
-            color: hasControl
-                ? const Color(0xFF16A34A)
-                : const Color(0xFF2563EB),
-          ),
-          onPressed: onAdd,
-        ),
+        ],
       ),
     );
   }
@@ -1640,10 +1762,7 @@ class _ControlDialogState extends State<_ControlDialog> {
               initialValue: _categoryValue,
               decoration: const InputDecoration(labelText: '分类'),
               items: [
-                const DropdownMenuItem<int>(
-                  value: 0,
-                  child: Text('未分类'),
-                ),
+                const DropdownMenuItem<int>(value: 0, child: Text('未分类')),
                 for (final category in widget.categories)
                   if (category.id != null)
                     DropdownMenuItem<int>(

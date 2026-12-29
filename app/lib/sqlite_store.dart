@@ -22,9 +22,22 @@ class SqliteAppStore implements AppStore {
         _customPath ?? p.join(await getDatabasesPath(), 'ha_relay_app.db');
     return openDatabase(
       path,
-      version: 1,
+      version: 2,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            "ALTER TABLE connection ADD COLUMN password TEXT NOT NULL DEFAULT ''",
+          );
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS meta (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
+            )
+          ''');
+        }
       },
       onCreate: (db, version) async {
         await db.execute('''
@@ -32,7 +45,14 @@ class SqliteAppStore implements AppStore {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             base_url TEXT NOT NULL,
             username TEXT NOT NULL,
+            password TEXT NOT NULL DEFAULT '',
             token TEXT NOT NULL
+          )
+        ''');
+        await db.execute('''
+          CREATE TABLE meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
           )
         ''');
         await db.execute('''
@@ -87,6 +107,7 @@ class SqliteAppStore implements AppStore {
     return SavedConnection(
       baseUrl: row['base_url'] as String? ?? '',
       username: row['username'] as String? ?? '',
+      password: row['password'] as String? ?? '',
       token: row['token'] as String? ?? '',
     );
   }
@@ -98,7 +119,33 @@ class SqliteAppStore implements AppStore {
       'id': 1,
       'base_url': connection.baseUrl,
       'username': connection.username,
+      'password': connection.password,
       'token': connection.token,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  @override
+  Future<DateTime?> loadLastSyncedAt() async {
+    final db = await _db();
+    final rows = await db.query(
+      'meta',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: ['last_synced_at'],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      return null;
+    }
+    return DateTime.tryParse(rows.first['value'] as String? ?? '');
+  }
+
+  @override
+  Future<void> saveLastSyncedAt(DateTime time) async {
+    final db = await _db();
+    await db.insert('meta', {
+      'key': 'last_synced_at',
+      'value': time.toIso8601String(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 

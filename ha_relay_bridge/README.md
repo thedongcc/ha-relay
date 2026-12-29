@@ -54,8 +54,13 @@ For maintainers, the release sequence is:
 - `invalid bridge configuration`: `relay_url` is empty or malformed; enter the
   relay server address such as `192.168.1.10:8080`.
 - `relay rejected the bridge`: the relay is not speaking protocol version 2
-  (update the relay server) or the generated device id was rejected.
-- The app reconnects automatically with exponential backoff (1–30 seconds).
+  (update the relay server) or the generated device id was rejected. The
+  bridge logs the error and keeps retrying automatically with backoff.
+- Auto reconnect: the bridge reconnects with exponential backoff (1–30
+  seconds) after network drops, relay restarts, or heartbeat timeouts (no
+  message from the relay for 60 seconds by default, configurable with
+  `HEARTBEAT_TIMEOUT_S`). Handshake rejections also retry instead of exiting,
+  and `watchdog: true` lets Home Assistant restart the add-on if it stops.
 
 Local environment variables (for running outside HAOS): `RELAY_URL`,
 `DEVICE_NAME`, `DEVICE_ID` (optional override; otherwise generated in

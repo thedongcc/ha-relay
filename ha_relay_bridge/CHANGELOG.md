@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.1
+
+- More robust automatic reconnect: a half-open/dead connection is detected by
+  a heartbeat receive timeout (default 60s, configurable with
+  `HEARTBEAT_TIMEOUT_S`), then the bridge closes and reconnects with
+  exponential backoff.
+- Handshake rejections (for example while the relay server is being upgraded
+  or temporarily returns `hello_error`) no longer stop the add-on process;
+  the bridge logs the error and keeps retrying in the background.
+- Enabled the Home Assistant Supervisor `watchdog` so the add-on is restarted
+  automatically if its process ever stops unexpectedly.
+- Heartbeat send failures are now handled cleanly instead of leaving a dead
+  connection open.
+
 ## 0.3.0
 
 - Simplified configuration to just `relay_url` and optional `device_name`.

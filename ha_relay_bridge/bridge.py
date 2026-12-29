@@ -71,8 +71,12 @@ class RelayBridge:
                     await self._serve(ws, progress)
             except asyncio.CancelledError:
                 raise
-            except FatalBridgeError:
-                raise
+            except FatalBridgeError as exc:
+                # Keep retrying even if the relay rejected the handshake (for
+                # example while the server is being upgraded or restarted).
+                logger.error(
+                    "relay rejected the bridge (%s); will retry with backoff", exc
+                )
             except Exception as exc:
                 logger.warning(
                     "relay connection error (%s): %s", type(exc).__name__, exc
@@ -139,7 +143,17 @@ class RelayBridge:
         try:
             while True:
                 try:
-                    raw = await ws.recv()
+                    raw = await asyncio.wait_for(
+                        ws.recv(), timeout=self.settings.heartbeat_timeout_s
+                    )
+                except asyncio.TimeoutError as exc:
+                    # No pong/request from the relay for too long: the TCP
+                    # connection is probably half-open. Close and reconnect.
+                    logger.warning(
+                        "relay heartbeat timeout after %.1fs; reconnecting",
+                        self.settings.heartbeat_timeout_s,
+                    )
+                    raise ConnectionError("relay heartbeat timeout") from exc
                 except ConnectionClosed as exc:
                     logger.info("relay connection closed: %s", exc)
                     return
@@ -179,9 +193,13 @@ class RelayBridge:
     async def _heartbeat_loop(
         self, ws: Any, send_lock: asyncio.Lock, interval: float
     ) -> None:
-        while True:
-            await asyncio.sleep(interval)
-            await _send_json(ws, send_lock, {"type": "ping"})
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                await _send_json(ws, send_lock, {"type": "ping"})
+        except (ConnectionClosed, OSError, RuntimeError):
+            logger.info("heartbeat send failed; waiting for reconnect")
+            return
 
     async def _handle_request(
         self, ws: Any, send_lock: asyncio.Lock, request: dict[str, Any]

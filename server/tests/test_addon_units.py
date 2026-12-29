@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import tempfile
@@ -151,6 +152,97 @@ class AddonConfigTests(unittest.TestCase):
         with self.assertRaises(HAError) as caught:
             normalize_state({"entity_id": "light.a"})
         self.assertEqual(caught.exception.code, "ha_invalid_response")
+
+
+class _FakeWS:
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.sent: list[str] = []
+        self.closed = False
+
+    async def send(self, data: str) -> None:
+        self.sent.append(data)
+
+    async def recv(self) -> str:
+        if self.replies:
+            return self.replies.pop(0)
+        await asyncio.sleep(3600)
+        return ""
+
+
+class _RejectingConnect:
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    def __call__(self, *args, **kwargs) -> "_RejectingConnect":
+        return self
+
+    async def __aenter__(self) -> _FakeWS:
+        self.attempts += 1
+        return _FakeWS(
+            [
+                json.dumps(
+                    {
+                        "type": "hello_error",
+                        "error": {"code": "unsupported_protocol", "message": "bad"},
+                    }
+                )
+            ]
+        )
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+
+class BridgeReconnectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_heartbeat_timeout_raises_for_reconnect(self) -> None:
+        settings = BridgeSettings(
+            relay_url="ws://127.0.0.1:8080/ws/bridge",
+            device_id="ha_test",
+            heartbeat_timeout_s=0.15,
+        )
+        bridge = RelayBridge(settings, StubHAClient())  # type: ignore[arg-type]
+        ws = _FakeWS(
+            [
+                json.dumps(
+                    {
+                        "type": "hello_ok",
+                        "protocol": 2,
+                        "device_id": "ha_test",
+                        "heartbeat_interval_s": 5.0,
+                        "request_timeout_s": 5.0,
+                    }
+                )
+            ]
+        )
+        progress = {"handshook": False}
+        with self.assertRaises(ConnectionError):
+            await bridge._serve(ws, progress)
+        self.assertTrue(progress["handshook"])
+
+    async def test_run_forever_keeps_retrying_after_hello_rejection(self) -> None:
+        settings = BridgeSettings(
+            relay_url="ws://127.0.0.1:8080/ws/bridge",
+            device_id="ha_test",
+            reconnect_min_s=0.01,
+            reconnect_max_s=0.02,
+        )
+        connector = _RejectingConnect()
+        bridge = RelayBridge(
+            settings,
+            StubHAClient(),  # type: ignore[arg-type]
+            connect_factory=connector,
+        )
+        task = asyncio.create_task(bridge.run_forever())
+        try:
+            for _ in range(100):
+                if connector.attempts >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertGreaterEqual(connector.attempts, 2)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class BridgeExecuteTests(unittest.IsolatedAsyncioTestCase):

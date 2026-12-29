@@ -17,7 +17,6 @@ class RelayApp extends StatelessWidget {
     this.initialUsername = 'admin',
     this.initialPassword = '',
     this.apiFactory,
-    this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
   final AppStore store;
@@ -26,74 +25,68 @@ class RelayApp extends StatelessWidget {
   final String initialPassword;
   final RelayApiFactory? apiFactory;
 
-  /// Polling interval for the device list; null disables automatic refresh.
-  final Duration? autoRefreshInterval;
-
   @override
   Widget build(BuildContext context) {
-    final colorScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF2563EB),
-      brightness: Brightness.light,
-    );
     return MaterialApp(
       title: 'HA Relay',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: colorScheme,
-        scaffoldBackgroundColor: const Color(0xFFF4F7FB),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 16,
-          ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFFD6DEE8)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFFD6DEE8)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.8),
-          ),
-        ),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          color: Colors.white,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: const BorderSide(color: Color(0xFFE3E9F1)),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 52),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            textStyle: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
+      theme: _buildTheme(),
       home: ConnectPage(
         store: store,
         initialBaseUrl: initialBaseUrl,
         initialUsername: initialUsername,
         initialPassword: initialPassword,
         apiFactory: apiFactory,
-        autoRefreshInterval: autoRefreshInterval,
       ),
     );
   }
+}
+
+ThemeData _buildTheme() {
+  final colorScheme = ColorScheme.fromSeed(
+    seedColor: const Color(0xFF2563EB),
+    brightness: Brightness.light,
+  );
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: colorScheme,
+    scaffoldBackgroundColor: const Color(0xFFF4F7FB),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: Colors.white,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0xFFD6DEE8)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0xFFD6DEE8)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.8),
+      ),
+    ),
+    cardTheme: CardThemeData(
+      elevation: 0,
+      color: Colors.white,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Color(0xFFE3E9F1)),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 52),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      ),
+    ),
+  );
 }
 
 class ConnectPage extends StatefulWidget {
@@ -104,7 +97,6 @@ class ConnectPage extends StatefulWidget {
     required this.initialUsername,
     required this.initialPassword,
     this.apiFactory,
-    this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
   final AppStore store;
@@ -112,7 +104,6 @@ class ConnectPage extends StatefulWidget {
   final String initialUsername;
   final String initialPassword;
   final RelayApiFactory? apiFactory;
-  final Duration? autoRefreshInterval;
 
   @override
   State<ConnectPage> createState() => _ConnectPageState();
@@ -122,6 +113,7 @@ class _ConnectPageState extends State<ConnectPage> {
   late final TextEditingController _baseUrlController;
   late final TextEditingController _usernameController;
   late final TextEditingController _passwordController;
+  bool _restoring = true;
   bool _connecting = false;
   String? _error;
 
@@ -149,7 +141,15 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {
       saved = null;
     }
-    if (!mounted || saved == null) {
+    if (!mounted) {
+      return;
+    }
+    if (saved == null ||
+        (saved.baseUrl.isEmpty &&
+            saved.username.isEmpty &&
+            saved.password.isEmpty &&
+            saved.token.isEmpty)) {
+      setState(() => _restoring = false);
       return;
     }
     if (saved.baseUrl.isNotEmpty) {
@@ -158,7 +158,9 @@ class _ConnectPageState extends State<ConnectPage> {
     if (saved.username.isNotEmpty) {
       _usernameController.text = saved.username;
     }
-    if (saved.token.isEmpty) {
+    _passwordController.text = saved.password;
+    if (saved.password.isEmpty && saved.token.isEmpty) {
+      setState(() => _restoring = false);
       return;
     }
     await _autoLogin(saved);
@@ -174,12 +176,30 @@ class _ConnectPageState extends State<ConnectPage> {
         RelayApiClient(baseUrl: saved.baseUrl);
     api.token = saved.token;
     try {
+      if (saved.password.isNotEmpty && saved.username.isNotEmpty) {
+        await api.login(username: saved.username, password: saved.password);
+        try {
+          await widget.store.saveConnection(
+            SavedConnection(
+              baseUrl: saved.baseUrl,
+              username: saved.username,
+              password: saved.password,
+              token: api.token,
+            ),
+          );
+        } catch (_) {
+          // Storage failure must not block auto login.
+        }
+      }
       final listing = await api.listDevices();
       if (!mounted) {
         api.close();
         return;
       }
-      setState(() => _connecting = false);
+      setState(() {
+        _connecting = false;
+        _restoring = false;
+      });
       await _openDevices(api, listing);
     } catch (error) {
       api.close();
@@ -187,28 +207,31 @@ class _ConnectPageState extends State<ConnectPage> {
         return;
       }
       if (error is RelayApiException && error.statusCode == 401) {
+        final cleared = SavedConnection(
+          baseUrl: saved.baseUrl,
+          username: saved.username,
+        );
         try {
-          await widget.store.saveConnection(
-            SavedConnection(
-              baseUrl: saved.baseUrl,
-              username: saved.username,
-              token: '',
-            ),
-          );
+          await widget.store.saveConnection(cleared);
         } catch (_) {
-          // Ignore local storage failures; the login form still works.
+          // Ignore storage errors; the login form still works.
         }
         if (!mounted) {
           return;
         }
+        _passwordController.clear();
         setState(() {
           _connecting = false;
-          _error = '登录已过期，请重新输入密码';
+          _restoring = false;
+          _error = saved.password.isNotEmpty
+              ? '保存的密码已失效，请重新输入密码'
+              : '登录已过期，请重新输入密码';
         });
       } else {
         setState(() {
           _connecting = false;
-          _error = _describeError(error);
+          _restoring = false;
+          _error = '自动登录失败：${_describeError(error)}';
         });
       }
     }
@@ -250,6 +273,7 @@ class _ConnectPageState extends State<ConnectPage> {
           SavedConnection(
             baseUrl: baseUrl,
             username: username,
+            password: password,
             token: api.token,
           ),
         );
@@ -261,7 +285,10 @@ class _ConnectPageState extends State<ConnectPage> {
         api.close();
         return;
       }
-      setState(() => _connecting = false);
+      setState(() {
+        _connecting = false;
+        _restoring = false;
+      });
       await _openDevices(api, listing);
     } catch (error) {
       api.close();
@@ -270,6 +297,7 @@ class _ConnectPageState extends State<ConnectPage> {
       }
       setState(() {
         _connecting = false;
+        _restoring = false;
         _error = _describeError(error);
       });
     }
@@ -282,13 +310,15 @@ class _ConnectPageState extends State<ConnectPage> {
           api: api,
           store: widget.store,
           initialListing: listing,
-          autoRefreshInterval: widget.autoRefreshInterval,
         ),
       ),
     );
     api.close();
     if (mounted) {
-      _passwordController.clear();
+      setState(() {
+        _passwordController.clear();
+        _restoring = false;
+      });
     }
   }
 
@@ -304,6 +334,9 @@ class _ConnectPageState extends State<ConnectPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_restoring) {
+      return const _RestoringView();
+    }
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
@@ -381,11 +414,11 @@ class _ConnectPageState extends State<ConnectPage> {
                                   key: const Key('base-url-field'),
                                   controller: _baseUrlController,
                                   enabled: !_connecting,
-                                  // 全部输入框使用普通明文键盘，避免输入法弹出安全键盘。
+                                  // 普通明文文本输入类型；不禁用联想/纠错，避免输入法误判为密码框切到安全键盘。
                                   keyboardType: TextInputType.text,
                                   obscureText: false,
-                                  autocorrect: false,
-                                  enableSuggestions: false,
+                                  autocorrect: true,
+                                  enableSuggestions: true,
                                   textInputAction: TextInputAction.next,
                                   decoration: const InputDecoration(
                                     labelText: '服务器地址',
@@ -401,8 +434,8 @@ class _ConnectPageState extends State<ConnectPage> {
                                   enabled: !_connecting,
                                   keyboardType: TextInputType.text,
                                   obscureText: false,
-                                  autocorrect: false,
-                                  enableSuggestions: false,
+                                  autocorrect: true,
+                                  enableSuggestions: true,
                                   textInputAction: TextInputAction.next,
                                   decoration: const InputDecoration(
                                     labelText: '用户名',
@@ -417,12 +450,12 @@ class _ConnectPageState extends State<ConnectPage> {
                                   enabled: !_connecting,
                                   keyboardType: TextInputType.text,
                                   obscureText: false,
-                                  autocorrect: false,
-                                  enableSuggestions: false,
+                                  autocorrect: true,
+                                  enableSuggestions: true,
                                   textInputAction: TextInputAction.done,
                                   onSubmitted: (_) => _connect(),
                                   decoration: const InputDecoration(
-                                    labelText: '密码',
+                                    labelText: '登录口令',
                                     hintText: '服务器登录密码',
                                     prefixIcon: Icon(Icons.lock_outline_rounded),
                                   ),
@@ -477,7 +510,7 @@ class _ConnectPageState extends State<ConnectPage> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  '密码以普通明文输入框显示（不使用安全键盘），仅用于本次登录换取临时会话，不会保存到手机磁盘。登录成功后会在本机记住服务器地址、用户名和登录会话，下次自动登录。',
+                                  '登录信息（地址、用户名、密码、会话）只保存在本机 App 私有数据库，下次打开自动登录，无需重复输入；退出登录会清除密码和会话。',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: const Color(0xFF7C8BA1),
                                     height: 1.45,
@@ -523,14 +556,14 @@ class _ConnectPageState extends State<ConnectPage> {
                                 '没有 SSL 证书也能直接连接，不需要强制 https',
                               ),
                               const _HintLine(
-                                '初始账号为 admin，密码见服务器 .env 或部署脚本输出',
+                                '初始账号为 admin；如果输入法仍显示安全键盘，请在手机输入法设置里关闭“安全键盘/密码安全输入”',
                               ),
                             ],
                           ),
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'HA Relay · 支持自定义分类、开关与状态显示，并可搜索全部实体',
+                          'HA Relay App 1.5.0 · 自定义分类、开关与状态显示，手动同步并缓存在本地',
                           textAlign: TextAlign.center,
                           style: textTheme.bodySmall?.copyWith(
                             color: const Color(0xFF8A99AD),
@@ -543,6 +576,39 @@ class _ConnectPageState extends State<ConnectPage> {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _RestoringView extends StatelessWidget {
+  const _RestoringView();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: const [
+            Icon(Icons.hub_rounded, size: 52, color: Color(0xFF2563EB)),
+            SizedBox(height: 16),
+            SizedBox(
+              width: 26,
+              height: 26,
+              child: CircularProgressIndicator(strokeWidth: 2.6),
+            ),
+            SizedBox(height: 14),
+            Text(
+              '正在自动登录…',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF475569),
+              ),
+            ),
+          ],
         ),
       ),
     );

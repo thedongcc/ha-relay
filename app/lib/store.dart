@@ -7,11 +7,13 @@ class SavedConnection {
   const SavedConnection({
     required this.baseUrl,
     required this.username,
+    this.password = '',
     this.token = '',
   });
 
   final String baseUrl;
   final String username;
+  final String password;
   final String token;
 }
 
@@ -105,6 +107,9 @@ abstract class AppStore {
     List<RelayDevice> devices,
     Map<String, List<EntityState>> entities,
   );
+
+  Future<DateTime?> loadLastSyncedAt();
+  Future<void> saveLastSyncedAt(DateTime time);
 }
 
 /// In-memory implementation used by tests and as a fallback.
@@ -113,6 +118,8 @@ class MemoryAppStore implements AppStore {
     this.connection,
     List<ControlCategory>? categories,
     List<CustomControl>? controls,
+    this.snapshot = CachedSnapshot.empty,
+    this.lastSyncedAt,
   }) : categories = List<ControlCategory>.of(categories ?? const []),
        controls = List<CustomControl>.of(controls ?? const []) {
     for (final category in this.categories) {
@@ -130,7 +137,8 @@ class MemoryAppStore implements AppStore {
   SavedConnection? connection;
   final List<ControlCategory> categories;
   final List<CustomControl> controls;
-  CachedSnapshot snapshot = CachedSnapshot.empty;
+  CachedSnapshot snapshot;
+  DateTime? lastSyncedAt;
   int _nextCategoryId = 1;
   int _nextControlId = 1;
 
@@ -238,5 +246,13 @@ class MemoryAppStore implements AppStore {
           entry.key: List<EntityState>.of(entry.value),
       },
     );
+  }
+
+  @override
+  Future<DateTime?> loadLastSyncedAt() async => lastSyncedAt;
+
+  @override
+  Future<void> saveLastSyncedAt(DateTime time) async {
+    lastSyncedAt = time;
   }
 }

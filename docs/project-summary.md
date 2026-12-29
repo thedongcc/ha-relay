@@ -3,9 +3,11 @@
 > 更新日期：2026-12-29（简化版实现后更新）
 > 仓库：<https://github.com/thedongcc/ha-relay>
 > 本文依据仓库代码、本地测试结果和此前用户反馈整理；尚未在真实 HAOS、真实 Android 手机、真实 Ubuntu Docker 环境完成实机验收。
-> **2026-12-29 最新简化要求已实现：服务器 2.0.0、加载项 0.3.0、Android App 1.4.0+6。**
+> **2026-12-29 最新简化要求已实现：服务器 2.0.0、加载项 0.3.1、Android App 1.5.0+7。**
 >
 > **App 1.4.0 追加需求（同日）已实现**：实体分类、自定义开关/状态显示并与设备实体匹配、实体与设备搜索、本地 SQLite 记忆配置、移除单独的“快捷示例 · 一键开关灯”。
+>
+> **App 1.5.0 / 加载项 0.3.1 追加需求（同日）已实现**：登录信息完全记忆并自动登录、普通键盘输入优化、手动同步+本地缓存、去重轮询、HAOS 在线/离线指示、超长名称换行显示；加载项心跳超时检测重连、握手失败不再退出、Supervisor watchdog。
 
 ## 1. 一句话结论
 
@@ -35,10 +37,21 @@ HA Relay 是一个**应用层中继**：Android App 通过账号密码登录自�
 | 本地数据库记忆所有配置 | 新增 `AppStore` 抽象与 `SqliteAppStore`（`sqflite` + `path`）本地 SQLite：保存服务器地址、用户名、会话令牌（不保存密码）、分类、自定义控件、最近一次设备/实体缓存；重启自动恢复配置并尝试自动登录，会话失效会清除令牌并提示重新输入密码；退出登录清除令牌但保留地址与用户名 | 已完成 |
 | 取消单独的快捷示例 | 移除“快捷示例 · 一键开关灯”卡片、`_quickDemoLight` 相关逻辑和测试，改为用户自己创建控件 | 已完成 |
 
+### 2.2 App 1.5.0 / 加载项 0.3.1 追加需求（2026-12-29 后续）
+
+| 用户要求 | 实现 | 状态 |
+|---|---|---|
+| 登录界面优化：不要每次都输入地址、密码，输入内容要有记忆 | `SavedConnection` 增加 `password` 字段，SQLite `connection` 表新增 `password` 列（数据库版本 1→2 自动迁移）；`connect` 成功后保存地址/用户名/密码/会话；启动时显示“正在自动登录…”不闪现表单，优先用保存的密码重新登录（失败再用会话令牌），成功后直接进入设备页；网络失败保留预填的全部字段（含密码）点一次即可重试；密码/会话 401 时清除失效凭据并提示；退出登录清除密码和令牌，只保留地址与用户名 | 已完成 |
+| 所有输入仍弹安全键盘 | 三个输入框显式使用 `TextInputType.text`、`obscureText: false`、`autocorrect: true`、`enableSuggestions: true`（不再禁用联想/纠错，减少输入法误判为密码框）；密码标签改为“登录口令”；页面提示若系统输入法仍强制安全键盘，需在手机输入法设置里关闭“安全键盘/密码安全输入”。Flutter 无法覆盖手机系统自身的全局安全键盘开关 | 已优化（最终效果取决于手机系统/输入法设置） |
+| 名称太长手机屏幕显示不全 | 重写控件卡片、实体行布局为 `Row` + `Expanded` + 多行 `Text(softWrap: true)`；控件标题不限制行数完整显示；设备名可换行；实体名完整显示，实体 ID/状态/设备名/在线状态最多 3 行；设备状态条横向滚动显示完整设备名；新增超长名称组件测试（无溢出） | 已完成 |
+| 设备同步手动执行，同步完放本地，不用一直同步设备数 | 删除自动刷新定时器、前后台自动同步和自动刷新开关；进入设备页只读本地 SQLite 缓存（分类、控件、设备/实体快照、上次同步时间），不发起网络同步；顶部“同步”按钮或下拉刷新才调用 `listDevices` + 在线设备 `states.list`，完成后保存快照与上次同步时间；失败保留旧缓存并显示可重试横幅；新增 `meta` 表/“上次同步”时间显示 | 已完成 |
+| 增加 HAOS 在不在线的指示效果 | 页面顶部新增 HAOS 设备状态条：每个设备一个胶囊，绿色圆点+“在线”或灰色圆点+“离线”，离线设备胶囊为灰底；每个自定义控件也显示所属 HAOS 的圆点/在线或离线文字，离线设备的开关自动禁用 | 已完成 |
+| HAOS 加载项掉线没有自动重连 | 加载项 0.3.1：接收消息增加 `heartbeat_timeout_s`（默认 60 秒）超时，半开连接会被关闭并重连；心跳发送异常容错；`FatalBridgeError`（hello 拒绝/协议不匹配等）不再导致进程退出，而是记录错误后按指数退避持续重试；`config.yaml` 增加 `watchdog: true`，进程异常退出时 Supervisor 自动拉起 | 已完成 |
+
 ## 3. 当前架构（简化版）
 
 ```text
-Android App (Flutter 1.4.0)
+Android App (Flutter 1.5.0)
   │  HTTP/HTTPS：只填服务器地址（裸 IP:端口 默认 http）+ 用户名 + 密码
   │  POST /api/v1/login → 会话令牌
   │  GET  /api/v1/devices
@@ -82,8 +95,9 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - 登录表单改为**用户名 + 密码**，先调用 `/api/v1/login` 获取会话令牌（保存在 `sessionStorage`），再调用 `/api/v1/overview`。
 - 设备卡片不再显示“允许控制的实体”列表；保留总数/在线/离线/在线率/最近同步、设备名称与 ID、在线状态、最近心跳、已在线时长、搜索与筛选、每 5 秒刷新、退出登录。
 
-### 4.3 HAOS 加载项 `ha_relay_bridge/`（0.3.0）
+### 4.3 HAOS 加载项 `ha_relay_bridge/`（0.3.1）
 
+- 自动重连增强：`BridgeSettings.heartbeat_timeout_s`（环境变量/选项 `HEARTBEAT_TIMEOUT_S`，默认 60 秒）；`_serve` 的 `ws.recv()` 使用 `asyncio.wait_for(timeout=heartbeat_timeout_s)`，超时抛 `ConnectionError` 触发重连；心跳发送循环捕获断线异常并退出；`run_forever` 对 `FatalBridgeError` 只记错误并继续退避重试，不再终止进程；`config.yaml` 增加 `watchdog: true`。版本号 `0.3.1`，`CHANGELOG.md`/`README.md` 已更新。
 - `config.yaml` 选项：`relay_url`（`str`）、`device_name`（`str?`）；无 token/白名单。
 - `normalize_relay_url`：裸地址补 `ws://`，路径补 `/ws/bridge`；`http→ws`、`https→wss`；不再拒绝非本机明文 `ws://`。
 - `device_id`：选项/环境变量可覆盖；否则在 `/data/device_id` 读取或生成 `ha_` + 8 位十六进制。
@@ -91,7 +105,14 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - `bridge.py`：协议版本 2；`hello` 只含 `device_id`、`name`；`states.list` 返回全部实体；`state.get` 读单个状态；其他 `<域>.<服务>` 先调用服务再读回状态；动作与 entity_id 只做格式校验。
 - 文档：`ha_relay_bridge/README.md`、`CHANGELOG.md` 已更新到 0.3.0。
 
-### 4.4 Android App `app/`（1.4.0+6）
+### 4.4 Android App `app/`（1.5.0+7）
+
+- 登录记忆与自动登录：`SavedConnection` 持久化 `password` 与会话令牌，SQLite 数据库升级到版本 2（`connection.password` 列、`meta` 表）；`ConnectPage` 启动时先显示“正在自动登录…”加载页，加载已保存的连接并自动登录（优先用已保存密码重新登录，其次用令牌），成功后直接进入设备页；自动登录网络失败时保留预填的地址/用户名/密码于登录页，点一次按钮即可重试；401 时清除失效密码/令牌并提示；退出登录后仅保留地址与用户名。新增 `AppStore.loadLastSyncedAt/saveLastSyncedAt`（Memory 与 SQLite 均实现）。
+- 移除自动刷新：删除 `autoRefreshInterval`、定时器、前后台生命周期自动同步以及自动刷新开关；`DevicesPage` 初始化只加载本地 `categories/controls/snapshot/lastSyncedAt`，不调用网络；新增 `_sync()` 手动同步（“同步”按钮/下拉刷新/失败横幅“重试”），成功后保存快照与上次同步时间；切换控件状态后也会更新本地快照。
+- HAOS 在线指示：顶部 `device-status-bar` 横向展示每台 HAOS 的设备状态胶囊（绿点在线/灰点离线，含完整设备名）；控件卡片显示所属设备在线状态，离线设备开关禁用。
+- 长名称布局：重写控件卡片与实体行，使用 `Row + Expanded + Column + softWrap`，控件标题完整换行、实体名称完整显示、辅助信息最多三行；设备状态胶囊可横向滚动显示完整名称。
+- 输入框：三个输入框均为 `TextInputType.text`、`obscureText: false`、`autocorrect: true`、`enableSuggestions: true`；密码标签改为“登录口令”；页脚版本 `1.5.0`；页面提示系统输入法安全键盘需在系统设置关闭。
+- 版本：`pubspec.yaml` 为 `1.5.0+7`。测试：`flutter analyze` 无问题，`flutter test` 共 31 个通过。 
 
 - 连接页：服务器地址（可直接 `IP:端口`，默认 `http`，提示文案说明无需 SSL）、用户名（默认 `admin`）、密码；全部普通明文键盘；页面说明密码不落盘。移除 Release 构建限制 HTTP 的逻辑。
 - 登录流程：`RelayApiClient.login()` → 保存服务器地址、用户名、会话令牌到本地 SQLite → `listDevices()` 进入设备页；下次启动读取保存的连接并尝试自动登录，`401` 时清除令牌并提示重新输入密码。
@@ -118,8 +139,8 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - 删除 `deploy/Caddyfile`、`deploy/bootstrap.example.json`、`server/demo/bootstrap.json`。
 - `server/demo/sim_ha.py`：升级为协议 v2（`--url http://127.0.0.1:8080`，`--name`，不再需要 token/白名单），支持 `states.list` 与通用 `turn_on/turn_off`。
 - `.github/workflows/build-server.yml`：冒烟测试改为 `RELAY_USERNAME/RELAY_PASSWORD` 启动 → `/api/v1/login` → 带 Bearer 调用 `/api/v1/overview`。
-- `.github/workflows/build-app.yml`：发布说明更新为自定义面板/搜索/本地数据库/移除快捷示例；版本号由 `pubspec.yaml` 的 `1.4.0` 自动生成 `app-v1.4.0`。
-- `.github/workflows/build-addon.yml`：无需改动；`config.yaml` 版本升到 `0.3.0` 后自动构建发布。
+- `.github/workflows/build-app.yml`：发布说明更新为自动登录、手动同步、在线指示、长名称换行、自定义面板/搜索/本地数据库；版本号由 `pubspec.yaml` 的 `1.5.0` 自动生成 `app-v1.5.0`。
+- `.github/workflows/build-addon.yml`：无需改动；`config.yaml` 版本升到 `0.3.1` 后自动构建发布。
 
 ## 5. 历史时间线（保留）
 
@@ -133,14 +154,15 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 | 2026-12-29 上午 | 继续开发 App | v1.2.0：自动刷新、同步概览、暂停开关、前后台处理；19 个 Flutter 测试 |
 | 2026-12-29 上午 | 总结文档 | `docs/project-summary.md` 记录进度与待办 |
 | 2026-12-29 | 实施大简化 | 服务器 2.0.0、加载项 0.3.0、App 1.3.0+5；移除 token/白名单/bootstrap/Caddy，新增账号密码、自动注册、全部实体、HTTP 直连；24 Python 测试 + 22 Flutter 测试通过；CI 三项成功，发布 `app-v1.3.0` |
-| 2026-12-29 | App 面板增强 | App 1.4.0+6：自定义分类、自定义开关/状态显示并匹配实体、实体/设备搜索、本地 SQLite 持久化、自动登录、移除快捷示例；27 个 Flutter 测试通过 |
+| 2026-12-29 | App 面板增强 | App 1.4.0+6：自定义分类、自定义开关/状态显示并匹配实体、实体/设备搜索、本地 SQLite 持久化、自动登录、移除快捷示例；27 个 Flutter 测试通过；CI run 52441938578 发布 `app-v1.4.0` |
+| 2026-12-29 | 登录/同步/指示优化 + 加载项重连 | App 1.5.0+7：登录信息（含密码）本地记忆与自动登录、手动同步+本地缓存、移除轮询、HAOS 在线指示、长名称换行、普通文本输入优化；加载项 0.3.1：心跳超时重连、握手拒绝重试、watchdog；26 Python + 31 Flutter 测试通过 |
 
 ## 6. 已验证与未验证
 
 ### 6.1 本机已验证
 
-- `cd server && python -m unittest discover -s tests -v` → 24 个通过。
-- `cd app && flutter analyze` → 无问题；`flutter test` → 27 个通过（含本地存储接口的内存实现测试；SQLite 原生插件在真机/模拟器上运行，widget 测试不直接测原生 sqflite）。
+- `cd server && python -m unittest discover -s tests -v` → 26 个通过（新增加载项心跳接收超时重连、握手拒绝后持续重试测试）。
+- `cd app && flutter analyze` → 无问题；`flutter test` → 31 个通过（覆盖登录密码/会话保存与自动登录、预填重试、手动同步与缓存、同步失败保留缓存、在线/离线指示、长名称换行等；SQLite 原生插件在真机/模拟器上运行，widget 测试使用内存实现的内存数据库接口，不直接测原生 sqflite）。
 - 服务器测试包含真实加载项代码对假 HA API 的端到端测试（登录、自动注册、`states.list` 全部实体、灯/开关/风扇/homeassistant 服务调用、并发请求）。
 - 2026-12-29 推送简化版到 `main` 后的 GitHub Actions（提交 `bfb64bd`）三项全部成功：
   - 服务器镜像 run [52435194109](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)（测试 + 构建推送 `2.0.0`/`latest` + 容器登录与 overview 冒烟）。
@@ -161,7 +183,7 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 2. **单账号、无权限隔离**：所有登录用户看到同一批设备和全部实体；如后续需要多用户，可在设备表之外增加按用户授权。
 3. **设备无身份校验**：任何知道服务器地址的人都可以用某个 `device_id` 冒充设备并替换原连接；如后续加强，可加简单的配对码/可选共享密钥。
 4. **任意服务动作**：登录用户可调用加载项可访问的任意 HA 服务；如只需家庭控制，可在后续版本增加可配置的动作域限制。
-5. **App 本地存储**：已在本地 SQLite 保存服务器地址、用户名、会话令牌、分类、控件和缓存，下次自动登录；密码不保存。令牌以明文存在于应用私有数据库，root 设备或备份可能读取；会话过期或退出登录会清除令牌。
+5. **App 本地存储**：已在本地 SQLite 保存服务器地址、用户名、**密码**、会话令牌、分类、控件和缓存，下次自动登录。密码与令牌以明文存在于应用私有数据库，root 设备或备份可能读取；退出登录会清除密码和令牌。`sqflite` 原生数据库迁移（v1→v2 增加 password 列和 meta 表）需在真实手机首次升级后确认。
 6. **未实现**：状态推送/订阅、离线队列、带参数的复杂服务（调光、温控模式等，自定义开关目前只发 `turn_on/off`）、控件拖拽排序、多中继实例。
 7. **旧版本兼容**：服务器 2.0.0 只接受协议 v2 加载项，旧版 0.2.0 加载项会在握手时被拒绝（`unsupported_protocol`）；请先更新加载项和 App。
 
