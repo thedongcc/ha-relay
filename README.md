@@ -9,7 +9,7 @@
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`
-- **当前版本**：服务器 `2.0.0`、加载项 `0.3.1`、Android App `1.5.0+7`
+- **当前版本**：服务器 `2.0.0`、加载项 `0.3.2`、Android App `1.5.0+7`
 - **项目进度与需求历史**：[docs/project-summary.md](docs/project-summary.md)；初版方案见 [docs/solution.md](docs/solution.md)（部分设计已被简化版取代）
 
 ![HA Relay 服务器网页监控台](docs/images/dashboard.png)
@@ -105,7 +105,7 @@ python demo/sim_ha.py --device-id ha_demo_002 --name "书房" \
   - 设备离线、请求超时（默认 HTTP 超时 30 秒）、失败重试（复用同一 `request_id`）都有提示；同步/刷新失败保留已有缓存和状态。
 - **本地数据库**：使用 `sqflite` 在本机保存登录信息（地址、用户名、密码、会话）、分类、自定义控件、最近一次设备和实体状态缓存、上次同步时间；首次运行会从旧版数据库结构自动升级。
 
-> **HAOS 加载项自动重连（0.3.1）**：加载项现在在网络断开、中继重启、心跳超时（默认 60 秒收不到中继消息判定为半开连接）或握手被拒绝时都会自动重连并采用指数退避（1–30 秒）；同时开启 `watchdog: true`，加载项进程异常退出时由 HA Supervisor 自动拉起。不需要手动重启加载项。
+> **HAOS 加载项自动重连（0.3.2）**：加载项现在在网络断开、中继重启、心跳超时（默认 60 秒收不到中继消息判定为半开连接）或握手被拒绝时都会自动重连并采用指数退避（1–30 秒），不需要手动重启加载项。0.3.2 修复了 0.3.1 中 `config.yaml` 的无效 `watchdog: true`（Home Assistant 要求该键是 URL 字符串，布尔值会导致整个仓库加载失败、加载项搜不到）；如需进程异常退出后自动重启，可在加载项页面打开“看门狗（Watchdog）”开关。
 
 **用命令行更新 App**（Windows PowerShell；需要 `adb`，手机开启 USB 调试）：
 
@@ -256,7 +256,7 @@ ha-relay-demo/
 │   ├── Dockerfile                   服务器镜像（GitHub Actions 构建并推送 GHCR）
 │   ├── demo/sim_ha.py               本地模拟 HAOS bridge
 │   └── tests/                       服务器、加载项、监控台测试（24 个）
-├── ha_relay_bridge/                 根级 HAOS 加载项（版本 0.3.1，watchdog + 自动重连）
+├── ha_relay_bridge/                 根级 HAOS 加载项（版本 0.3.2，自动重连）
 │   ├── config.yaml                  HAOS 加载项清单与选项（relay_url、device_name）
 │   ├── Dockerfile / requirements.txt
 │   └── README.md / CHANGELOG.md
@@ -292,5 +292,5 @@ ha-relay-demo/
 - App 面板增强（提交 `5da04dd`，2026-12-29）：Android 工作流 **Build Android demo APK** 成功（run [`52441938578`](https://github.com/thedongcc/ha-relay/actions/runs/52441938578)）：`flutter analyze`、27 个测试、签名并发布 [Release app-v1.4.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.4.0)。资产 `ha-relay-app-debug.apk` 大小 143,701,224 字节，SHA-256 `8f20a7de1a127a0b8bca637398e60c2bd487a810767c28982c496677bf062656`。
 - 登录/手动同步/在线指示 + 加载项重连（提交 `8dde993`，2026-12-29）：
   - Android 工作流 **Build Android demo APK** 成功（run [`52444887901`](https://github.com/thedongcc/ha-relay/actions/runs/52444887901)）：`flutter analyze`、31 个测试、签名并发布 [Release app-v1.5.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.5.0)（最新 Release）。资产 `ha-relay-app-debug.apk` 大小 143,705,320 字节，SHA-256 `76ec4403affb879378b0987bda0444b8e0a469aea5429990be445b0a9d2a2ab7`。
-  - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52444887898`](https://github.com/thedongcc/ha-relay/actions/runs/52444887898)）：发布 `0.3.1` 多架构镜像（心跳超时重连、握手拒绝重试、watchdog）。
+  - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52444887898`](https://github.com/thedongcc/ha-relay/actions/runs/52444887898)）：发布 `0.3.1` 多架构镜像（心跳超时重连、握手拒绝重试；其无效 `watchdog: true` 配置导致仓库加载失败，已在 `0.3.2` 修复）。
   - 服务器工作流 **Build HA Relay Server** 成功（run [`52444887876`](https://github.com/thedongcc/ha-relay/actions/runs/52444887876)）：因服务器测试文件新增加载项重连测试而触发，测试、镜像与冒烟全部通过。

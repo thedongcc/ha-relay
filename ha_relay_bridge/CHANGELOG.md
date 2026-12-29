@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2
+
+- Fixed an invalid `watchdog: true` entry in `config.yaml`. In Home Assistant
+  add-on configuration `watchdog` must be a URL string, and the boolean value
+  caused the Supervisor to reject the whole repository so the add-on could no
+  longer be found or updated. The key has been removed.
+
 ## 0.3.1
 
 - More robust automatic reconnect: a half-open/dead connection is detected by
@@ -9,8 +16,6 @@
 - Handshake rejections (for example while the relay server is being upgraded
   or temporarily returns `hello_error`) no longer stop the add-on process;
   the bridge logs the error and keeps retrying in the background.
-- Enabled the Home Assistant Supervisor `watchdog` so the add-on is restarted
-  automatically if its process ever stops unexpectedly.
 - Heartbeat send failures are now handled cleanly instead of leaving a dead
   connection open.
 

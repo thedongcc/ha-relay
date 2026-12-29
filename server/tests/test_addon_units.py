@@ -37,6 +37,21 @@ class StubHAClient:
         self.calls.append((action, entity_id))
 
 
+class AddonManifestTests(unittest.TestCase):
+    def test_config_yaml_has_no_boolean_watchdog(self) -> None:
+        text = (ADDON_ROOT / "ha_relay_bridge" / "config.yaml").read_text(
+            encoding="utf-8"
+        )
+        for line in text.splitlines():
+            if line.strip().startswith("watchdog:"):
+                self.fail(
+                    "add-on config.yaml watchdog must be a URL string; a boolean "
+                    f"value makes Supervisor reject the repository: {line.strip()}"
+                )
+        for required in ("name:", "version:", "slug:", "image:", "schema:", "options:"):
+            self.assertIn(required, text)
+
+
 class RelayUrlTests(unittest.TestCase):
     def test_normalize_accepts_bare_addresses_and_schemes(self) -> None:
         cases = {

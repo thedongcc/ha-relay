@@ -7,7 +7,7 @@
 >
 > **App 1.4.0 追加需求（同日）已实现**：实体分类、自定义开关/状态显示并与设备实体匹配、实体与设备搜索、本地 SQLite 记忆配置、移除单独的“快捷示例 · 一键开关灯”。
 >
-> **App 1.5.0 / 加载项 0.3.1 追加需求（同日）已实现**：登录信息完全记忆并自动登录、普通键盘输入优化、手动同步+本地缓存、去重轮询、HAOS 在线/离线指示、超长名称换行显示；加载项心跳超时检测重连、握手失败不再退出、Supervisor watchdog。
+> **App 1.5.0 / 加载项 0.3.2 追加需求（同日）已实现**：登录信息完全记忆并自动登录、普通键盘输入优化、手动同步+本地缓存、去重轮询、HAOS 在线/离线指示、超长名称换行显示；加载项心跳超时检测重连、握手失败不再退出。加载项 0.3.2 修复 0.3.1 中无效的 `watchdog: true`（HA 要求该键为 URL 字符串，布尔值会使整个仓库加载失败、加载项搜不到）。
 
 ## 1. 一句话结论
 
@@ -46,7 +46,7 @@ HA Relay 是一个**应用层中继**：Android App 通过账号密码登录自�
 | 名称太长手机屏幕显示不全 | 重写控件卡片、实体行布局为 `Row` + `Expanded` + 多行 `Text(softWrap: true)`；控件标题不限制行数完整显示；设备名可换行；实体名完整显示，实体 ID/状态/设备名/在线状态最多 3 行；设备状态条横向滚动显示完整设备名；新增超长名称组件测试（无溢出） | 已完成 |
 | 设备同步手动执行，同步完放本地，不用一直同步设备数 | 删除自动刷新定时器、前后台自动同步和自动刷新开关；进入设备页只读本地 SQLite 缓存（分类、控件、设备/实体快照、上次同步时间），不发起网络同步；顶部“同步”按钮或下拉刷新才调用 `listDevices` + 在线设备 `states.list`，完成后保存快照与上次同步时间；失败保留旧缓存并显示可重试横幅；新增 `meta` 表/“上次同步”时间显示 | 已完成 |
 | 增加 HAOS 在不在线的指示效果 | 页面顶部新增 HAOS 设备状态条：每个设备一个胶囊，绿色圆点+“在线”或灰色圆点+“离线”，离线设备胶囊为灰底；每个自定义控件也显示所属 HAOS 的圆点/在线或离线文字，离线设备的开关自动禁用 | 已完成 |
-| HAOS 加载项掉线没有自动重连 | 加载项 0.3.1：接收消息增加 `heartbeat_timeout_s`（默认 60 秒）超时，半开连接会被关闭并重连；心跳发送异常容错；`FatalBridgeError`（hello 拒绝/协议不匹配等）不再导致进程退出，而是记录错误后按指数退避持续重试；`config.yaml` 增加 `watchdog: true`，进程异常退出时 Supervisor 自动拉起 | 已完成 |
+| HAOS 加载项掉线没有自动重连 | 加载项 0.3.1：接收消息增加 `heartbeat_timeout_s`（默认 60 秒）超时，半开连接会被关闭并重连；心跳发送异常容错；`FatalBridgeError`（hello 拒绝/协议不匹配等）不再导致进程退出，而是记录错误后按指数退避持续重试。0.3.2 移除无效的 `watchdog: true`（HA 中该键要求 URL 字符串，布尔值导致仓库无法加载、加载项搜不到）；需要崩溃重启可在加载项页面打开 Watchdog 开关 | 已完成 |
 
 ## 3. 当前架构（简化版）
 
@@ -97,7 +97,7 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 
 ### 4.3 HAOS 加载项 `ha_relay_bridge/`（0.3.1）
 
-- 自动重连增强：`BridgeSettings.heartbeat_timeout_s`（环境变量/选项 `HEARTBEAT_TIMEOUT_S`，默认 60 秒）；`_serve` 的 `ws.recv()` 使用 `asyncio.wait_for(timeout=heartbeat_timeout_s)`，超时抛 `ConnectionError` 触发重连；心跳发送循环捕获断线异常并退出；`run_forever` 对 `FatalBridgeError` 只记错误并继续退避重试，不再终止进程；`config.yaml` 增加 `watchdog: true`。版本号 `0.3.1`，`CHANGELOG.md`/`README.md` 已更新。
+- 自动重连增强：`BridgeSettings.heartbeat_timeout_s`（环境变量/选项 `HEARTBEAT_TIMEOUT_S`，默认 60 秒）；`_serve` 的 `ws.recv()` 使用 `asyncio.wait_for(timeout=heartbeat_timeout_s)`，超时抛 `ConnectionError` 触发重连；心跳发送循环捕获断线异常并退出；`run_forever` 对 `FatalBridgeError` 只记错误并继续退避重试，不再终止进程。版本号 `0.3.2`（修复 0.3.1 的无效 `watchdog: true` 配置，导致仓库校验失败），`CHANGELOG.md`/`README.md` 已更新。
 - `config.yaml` 选项：`relay_url`（`str`）、`device_name`（`str?`）；无 token/白名单。
 - `normalize_relay_url`：裸地址补 `ws://`，路径补 `/ws/bridge`；`http→ws`、`https→wss`；不再拒绝非本机明文 `ws://`。
 - `device_id`：选项/环境变量可覆盖；否则在 `/data/device_id` 读取或生成 `ha_` + 8 位十六进制。

@@ -59,8 +59,10 @@ For maintainers, the release sequence is:
 - Auto reconnect: the bridge reconnects with exponential backoff (1–30
   seconds) after network drops, relay restarts, or heartbeat timeouts (no
   message from the relay for 60 seconds by default, configurable with
-  `HEARTBEAT_TIMEOUT_S`). Handshake rejections also retry instead of exiting,
-  and `watchdog: true` lets Home Assistant restart the add-on if it stops.
+  `HEARTBEAT_TIMEOUT_S`). Handshake rejections also retry instead of exiting
+  the process. You can additionally enable the add-on's **Watchdog** toggle
+  on its page in Home Assistant (Supervisor setting, not `config.yaml`) if
+  you want Supervisor to restart it on unexpected stops.
 
 Local environment variables (for running outside HAOS): `RELAY_URL`,
 `DEVICE_NAME`, `DEVICE_ID` (optional override; otherwise generated in
