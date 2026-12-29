@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'devices_page.dart';
 import 'models.dart';
 import 'relay_api.dart';
+import 'store.dart';
 
 typedef RelayApiFactory = RelayApiClient Function(String baseUrl);
 
 class RelayApp extends StatelessWidget {
   const RelayApp({
     super.key,
+    required this.store,
     this.initialBaseUrl = 'http://10.0.2.2:8080',
     this.initialUsername = 'admin',
     this.initialPassword = '',
@@ -16,6 +20,7 @@ class RelayApp extends StatelessWidget {
     this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
+  final AppStore store;
   final String initialBaseUrl;
   final String initialUsername;
   final String initialPassword;
@@ -68,7 +73,7 @@ class RelayApp extends StatelessWidget {
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(52),
+            minimumSize: const Size(0, 52),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
@@ -80,6 +85,7 @@ class RelayApp extends StatelessWidget {
         ),
       ),
       home: ConnectPage(
+        store: store,
         initialBaseUrl: initialBaseUrl,
         initialUsername: initialUsername,
         initialPassword: initialPassword,
@@ -93,6 +99,7 @@ class RelayApp extends StatelessWidget {
 class ConnectPage extends StatefulWidget {
   const ConnectPage({
     super.key,
+    required this.store,
     required this.initialBaseUrl,
     required this.initialUsername,
     required this.initialPassword,
@@ -100,6 +107,7 @@ class ConnectPage extends StatefulWidget {
     this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
+  final AppStore store;
   final String initialBaseUrl;
   final String initialUsername;
   final String initialPassword;
@@ -123,6 +131,7 @@ class _ConnectPageState extends State<ConnectPage> {
     _baseUrlController = TextEditingController(text: widget.initialBaseUrl);
     _usernameController = TextEditingController(text: widget.initialUsername);
     _passwordController = TextEditingController(text: widget.initialPassword);
+    unawaited(_restoreConnection());
   }
 
   @override
@@ -131,6 +140,78 @@ class _ConnectPageState extends State<ConnectPage> {
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _restoreConnection() async {
+    SavedConnection? saved;
+    try {
+      saved = await widget.store.loadConnection();
+    } catch (_) {
+      saved = null;
+    }
+    if (!mounted || saved == null) {
+      return;
+    }
+    if (saved.baseUrl.isNotEmpty) {
+      _baseUrlController.text = saved.baseUrl;
+    }
+    if (saved.username.isNotEmpty) {
+      _usernameController.text = saved.username;
+    }
+    if (saved.token.isEmpty) {
+      return;
+    }
+    await _autoLogin(saved);
+  }
+
+  Future<void> _autoLogin(SavedConnection saved) async {
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+    final api =
+        widget.apiFactory?.call(saved.baseUrl) ??
+        RelayApiClient(baseUrl: saved.baseUrl);
+    api.token = saved.token;
+    try {
+      final listing = await api.listDevices();
+      if (!mounted) {
+        api.close();
+        return;
+      }
+      setState(() => _connecting = false);
+      await _openDevices(api, listing);
+    } catch (error) {
+      api.close();
+      if (!mounted) {
+        return;
+      }
+      if (error is RelayApiException && error.statusCode == 401) {
+        try {
+          await widget.store.saveConnection(
+            SavedConnection(
+              baseUrl: saved.baseUrl,
+              username: saved.username,
+              token: '',
+            ),
+          );
+        } catch (_) {
+          // Ignore local storage failures; the login form still works.
+        }
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _connecting = false;
+          _error = '登录已过期，请重新输入密码';
+        });
+      } else {
+        setState(() {
+          _connecting = false;
+          _error = _describeError(error);
+        });
+      }
+    }
   }
 
   Future<void> _connect() async {
@@ -161,26 +242,27 @@ class _ConnectPageState extends State<ConnectPage> {
       _error = null;
     });
     final api =
-        widget.apiFactory?.call(baseUrl) ??
-        RelayApiClient(baseUrl: baseUrl);
+        widget.apiFactory?.call(baseUrl) ?? RelayApiClient(baseUrl: baseUrl);
     try {
       await api.login(username: username, password: password);
+      try {
+        await widget.store.saveConnection(
+          SavedConnection(
+            baseUrl: baseUrl,
+            username: username,
+            token: api.token,
+          ),
+        );
+      } catch (_) {
+        // A storage failure must not block logging in.
+      }
       final listing = await api.listDevices();
       if (!mounted) {
         api.close();
         return;
       }
       setState(() => _connecting = false);
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => DevicesPage(
-            api: api,
-            initialListing: listing,
-            autoRefreshInterval: widget.autoRefreshInterval,
-          ),
-        ),
-      );
-      api.close();
+      await _openDevices(api, listing);
     } catch (error) {
       api.close();
       if (!mounted) {
@@ -190,6 +272,23 @@ class _ConnectPageState extends State<ConnectPage> {
         _connecting = false;
         _error = _describeError(error);
       });
+    }
+  }
+
+  Future<void> _openDevices(RelayApiClient api, DeviceListing listing) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DevicesPage(
+          api: api,
+          store: widget.store,
+          initialListing: listing,
+          autoRefreshInterval: widget.autoRefreshInterval,
+        ),
+      ),
+    );
+    api.close();
+    if (mounted) {
+      _passwordController.clear();
     }
   }
 
@@ -378,7 +477,7 @@ class _ConnectPageState extends State<ConnectPage> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  '密码以普通明文输入框显示（不使用安全键盘），仅用于本次登录换取临时会话，不会保存到手机磁盘。',
+                                  '密码以普通明文输入框显示（不使用安全键盘），仅用于本次登录换取临时会话，不会保存到手机磁盘。登录成功后会在本机记住服务器地址、用户名和登录会话，下次自动登录。',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: const Color(0xFF7C8BA1),
                                     height: 1.45,
@@ -431,7 +530,7 @@ class _ConnectPageState extends State<ConnectPage> {
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'HA Relay · 自动列出在线设备的全部实体，可控制灯、开关等设备',
+                          'HA Relay · 支持自定义分类、开关与状态显示，并可搜索全部实体',
                           textAlign: TextAlign.center,
                           style: textTheme.bodySmall?.copyWith(
                             color: const Color(0xFF8A99AD),

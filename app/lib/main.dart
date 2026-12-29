@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'relay_app.dart';
+import 'sqlite_store.dart';
 
 const String _defaultBaseUrl = String.fromEnvironment(
   'RELAY_BASE_URL',
@@ -17,7 +18,8 @@ const String _defaultPassword = String.fromEnvironment(
 
 void main() {
   runApp(
-    const RelayApp(
+    RelayApp(
+      store: SqliteAppStore(),
       initialBaseUrl: _defaultBaseUrl,
       initialUsername: _defaultUsername,
       initialPassword: _defaultPassword,

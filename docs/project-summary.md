@@ -3,7 +3,9 @@
 > 更新日期：2026-12-29（简化版实现后更新）
 > 仓库：<https://github.com/thedongcc/ha-relay>
 > 本文依据仓库代码、本地测试结果和此前用户反馈整理；尚未在真实 HAOS、真实 Android 手机、真实 Ubuntu Docker 环境完成实机验收。
-> **2026-12-29 最新简化要求已在本轮代码中实现：服务器 2.0.0、加载项 0.3.0、Android App 1.3.0+5。**
+> **2026-12-29 最新简化要求已实现：服务器 2.0.0、加载项 0.3.0、Android App 1.4.0+6。**
+>
+> **App 1.4.0 追加需求（同日）已实现**：实体分类、自定义开关/状态显示并与设备实体匹配、实体与设备搜索、本地 SQLite 记忆配置、移除单独的“快捷示例 · 一键开关灯”。
 
 ## 1. 一句话结论
 
@@ -23,10 +25,20 @@ HA Relay 是一个**应用层中继**：Android App 通过账号密码登录自�
 | `relayUrl` 直接填服务器地址 | 加载项 `relay_url` 接受 `IP:端口`、域名、`http(s)://`、`ws(s)://`，自动推导 `ws(s)://.../ws/bridge`；App 服务器地址同理 | 已完成 |
 | 整理项目进度、历史和需求文档 | 本文档 + README + 加载项 README/CHANGELOG 已同步更新 | 已完成 |
 
+### 2.1 App 1.4.0 追加需求（2026-12-29 后续）
+
+| 用户要求 | 实现 | 状态 |
+|---|---|---|
+| 显示的设备/实体数量太多，需要分类 | 新增“我的面板 / 全部实体”两个视图；面板支持用户自定义分类（新建、重命名、删除）并按分类筛选；全部实体默认不铺开全部内容，避免一次展示上百个实体 | 已完成 |
+| 用户自动创建开关、状态显示等内容并和设备做匹配 | 在“全部实体”中搜索或选择设备后，点实体右侧“+”打开“添加控件”对话框，选择“开关”或“状态显示”、设置显示名称和所属分类，控件绑定 `device_id + entity_id`；开关控件在面板中直接发 `<域>.turn_on/off`，状态控件显示当前状态/单位 | 已完成 |
+| 设备/实体需要搜索查找 | 面板顶部搜索框可搜索控件名、实体名称、`entity_id`、设备名；全部实体视图支持按设备筛选和按实体名称/`entity_id`/设备名搜索；控件同样可搜索、分类筛选 | 已完成 |
+| 本地数据库记忆所有配置 | 新增 `AppStore` 抽象与 `SqliteAppStore`（`sqflite` + `path`）本地 SQLite：保存服务器地址、用户名、会话令牌（不保存密码）、分类、自定义控件、最近一次设备/实体缓存；重启自动恢复配置并尝试自动登录，会话失效会清除令牌并提示重新输入密码；退出登录清除令牌但保留地址与用户名 | 已完成 |
+| 取消单独的快捷示例 | 移除“快捷示例 · 一键开关灯”卡片、`_quickDemoLight` 相关逻辑和测试，改为用户自己创建控件 | 已完成 |
+
 ## 3. 当前架构（简化版）
 
 ```text
-Android App (Flutter 1.3.0)
+Android App (Flutter 1.4.0)
   │  HTTP/HTTPS：只填服务器地址（裸 IP:端口 默认 http）+ 用户名 + 密码
   │  POST /api/v1/login → 会话令牌
   │  GET  /api/v1/devices
@@ -79,17 +91,22 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - `bridge.py`：协议版本 2；`hello` 只含 `device_id`、`name`；`states.list` 返回全部实体；`state.get` 读单个状态；其他 `<域>.<服务>` 先调用服务再读回状态；动作与 entity_id 只做格式校验。
 - 文档：`ha_relay_bridge/README.md`、`CHANGELOG.md` 已更新到 0.3.0。
 
-### 4.4 Android App `app/`（1.3.0+5）
+### 4.4 Android App `app/`（1.4.0+6）
 
 - 连接页：服务器地址（可直接 `IP:端口`，默认 `http`，提示文案说明无需 SSL）、用户名（默认 `admin`）、密码；全部普通明文键盘；页面说明密码不落盘。移除 Release 构建限制 HTTP 的逻辑。
-- 登录流程：`RelayApiClient.login()` → 保存会话令牌到内存 → `listDevices()` 进入设备页。
+- 登录流程：`RelayApiClient.login()` → 保存服务器地址、用户名、会话令牌到本地 SQLite → `listDevices()` 进入设备页；下次启动读取保存的连接并尝试自动登录，`401` 时清除令牌并提示重新输入密码。
 - `RelayApiClient.normalizeBaseUrl`：无 `://` 自动补 `http://`；去掉末尾 `/` 和误粘贴的 `/ws/bridge`；仍拒绝空地址、非 http/https、查询参数/片段。
 - 新增 `listEntities(deviceId)`：发送 `{"request_id","action":"states.list"}`，解析 `data.entities`。
-- `RelayDevice` 移除 `allowedEntities`；设备页对每个**在线**设备调用一次 `states.list` 获取全部实体并缓存状态；`state.get` 仅用于单个实体的手动刷新。
-- 实体卡片对 `light`、`switch`、`fan`、`input_boolean` 显示开关；其他实体只读展示状态/单位；补充若干实体图标。
-- 自动刷新、暂停/恢复、前后台生命周期、请求超时重试、刷新失败保留旧状态、一键示例灯均保留并适配新数据来源。
+- `RelayDevice` 移除 `allowedEntities`；设备页对每个**在线**设备调用一次 `states.list` 获取全部实体并缓存状态。
+- **本地存储**：`app/lib/store.dart` 定义 `AppStore`、`ControlKind`、`SavedConnection`、`ControlCategory`、`CustomControl`、`CachedSnapshot` 及测试用 `MemoryAppStore`；`app/lib/sqlite_store.dart` 实现 `SqliteAppStore`（SQLite 表：`connection`、`categories`、`controls`、`cache_devices`、`cache_entities`）。依赖新增 `sqflite`、`path`。
+- **新的设备页**：
+  - 顶部：同步概览（在线设备数、最近同步、自动刷新开关）、搜索框（控件/实体名称、`entity_id`、设备名）、“我的面板 / 全部实体”切换、刷新按钮、退出登录按钮。
+  - 我的面板：分类筛选 chips（全部/各分类）、“管理分类”底部弹窗（新建、重命名、删除；删除分类会把关联控件变为未分类）；自定义控件卡片：开关类型显示 Switch 并发送动作，状态类型显示状态胶囊（如 `24.5°C`），均可编辑显示名、类型、分类，可删除。
+  - 全部实体：默认只显示“共 N 台设备、M 个实体”提示，不铺开列表；可按设备筛选或输入关键词搜索；实体行右侧“+”/编辑按钮打开添加/编辑控件对话框（显示名称、开关/状态显示类型、分类）。
+  - 移除“快捷示例 · 一键开关灯”卡片及 `_quickDemoLight` 逻辑。
+- 自动刷新、暂停/恢复、前后台生命周期、请求超时重试、刷新失败保留旧状态均保留并适配新数据来源；设备离线时对应开关控件禁用。
 - Android 网络安全配置（main 与 debug）均允许全局明文 HTTP，Manifest 增加 `android:usesCleartextTraffic="true"`。
-- 版本：`pubspec.yaml` 为 `1.3.0+5`。测试：`flutter analyze` 无问题，`flutter test` 共 22 个通过。
+- 版本：`pubspec.yaml` 为 `1.4.0+6`。测试：`flutter analyze` 无问题，`flutter test` 共 27 个通过。
 
 ### 4.5 部署与 CI
 
@@ -101,7 +118,7 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - 删除 `deploy/Caddyfile`、`deploy/bootstrap.example.json`、`server/demo/bootstrap.json`。
 - `server/demo/sim_ha.py`：升级为协议 v2（`--url http://127.0.0.1:8080`，`--name`，不再需要 token/白名单），支持 `states.list` 与通用 `turn_on/turn_off`。
 - `.github/workflows/build-server.yml`：冒烟测试改为 `RELAY_USERNAME/RELAY_PASSWORD` 启动 → `/api/v1/login` → 带 Bearer 调用 `/api/v1/overview`。
-- `.github/workflows/build-app.yml`：发布说明更新为简化版功能；版本号由 `pubspec.yaml` 的 `1.3.0` 自动生成 `app-v1.3.0`。
+- `.github/workflows/build-app.yml`：发布说明更新为自定义面板/搜索/本地数据库/移除快捷示例；版本号由 `pubspec.yaml` 的 `1.4.0` 自动生成 `app-v1.4.0`。
 - `.github/workflows/build-addon.yml`：无需改动；`config.yaml` 版本升到 `0.3.0` 后自动构建发布。
 
 ## 5. 历史时间线（保留）
@@ -115,14 +132,15 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 | 2026-12-28 傍晚 | App 安全键盘、超时过短 | v1.1.1：token 明文输入、超时 30 秒、固定签名发布 |
 | 2026-12-29 上午 | 继续开发 App | v1.2.0：自动刷新、同步概览、暂停开关、前后台处理；19 个 Flutter 测试 |
 | 2026-12-29 上午 | 总结文档 | `docs/project-summary.md` 记录进度与待办 |
-| 2026-12-29 | 实施大简化（本轮） | 服务器 2.0.0、加载项 0.3.0、App 1.3.0+5；移除 token/白名单/bootstrap/Caddy，新增账号密码、自动注册、全部实体、HTTP 直连；24 Python 测试 + 22 Flutter 测试通过 |
+| 2026-12-29 | 实施大简化 | 服务器 2.0.0、加载项 0.3.0、App 1.3.0+5；移除 token/白名单/bootstrap/Caddy，新增账号密码、自动注册、全部实体、HTTP 直连；24 Python 测试 + 22 Flutter 测试通过；CI 三项成功，发布 `app-v1.3.0` |
+| 2026-12-29 | App 面板增强 | App 1.4.0+6：自定义分类、自定义开关/状态显示并匹配实体、实体/设备搜索、本地 SQLite 持久化、自动登录、移除快捷示例；27 个 Flutter 测试通过 |
 
 ## 6. 已验证与未验证
 
 ### 6.1 本机已验证
 
 - `cd server && python -m unittest discover -s tests -v` → 24 个通过。
-- `cd app && flutter analyze` → 无问题；`flutter test` → 22 个通过。
+- `cd app && flutter analyze` → 无问题；`flutter test` → 27 个通过（含本地存储接口的内存实现测试；SQLite 原生插件在真机/模拟器上运行，widget 测试不直接测原生 sqflite）。
 - 服务器测试包含真实加载项代码对假 HA API 的端到端测试（登录、自动注册、`states.list` 全部实体、灯/开关/风扇/homeassistant 服务调用、并发请求）。
 - 2026-12-29 推送简化版到 `main` 后的 GitHub Actions（提交 `bfb64bd`）三项全部成功：
   - 服务器镜像 run [52435194109](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)（测试 + 构建推送 `2.0.0`/`latest` + 容器登录与 overview 冒烟）。
@@ -142,8 +160,8 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 2. **单账号、无权限隔离**：所有登录用户看到同一批设备和全部实体；如后续需要多用户，可在设备表之外增加按用户授权。
 3. **设备无身份校验**：任何知道服务器地址的人都可以用某个 `device_id` 冒充设备并替换原连接；如后续加强，可加简单的配对码/可选共享密钥。
 4. **任意服务动作**：登录用户可调用加载项可访问的任意 HA 服务；如只需家庭控制，可在后续版本增加可配置的动作域限制。
-5. **App 不保存登录**：每次启动需重新输入地址/账号/密码；如需要可在后续用本地存储保存服务器地址与用户名（不建议保存明文密码）。
-6. **未实现**：状态推送/订阅、离线队列、带参数的复杂服务（调光、温控模式等）、多中继实例。
+5. **App 本地存储**：已在本地 SQLite 保存服务器地址、用户名、会话令牌、分类、控件和缓存，下次自动登录；密码不保存。令牌以明文存在于应用私有数据库，root 设备或备份可能读取；会话过期或退出登录会清除令牌。
+6. **未实现**：状态推送/订阅、离线队列、带参数的复杂服务（调光、温控模式等，自定义开关目前只发 `turn_on/off`）、控件拖拽排序、多中继实例。
 7. **旧版本兼容**：服务器 2.0.0 只接受协议 v2 加载项，旧版 0.2.0 加载项会在握手时被拒绝（`unsupported_protocol`）；请先更新加载项和 App。
 
 ## 8. 相关文档

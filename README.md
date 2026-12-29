@@ -9,7 +9,7 @@
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`
-- **当前版本**：服务器 `2.0.0`、加载项 `0.3.0`、Android App `1.3.0+5`
+- **当前版本**：服务器 `2.0.0`、加载项 `0.3.0`、Android App `1.4.0+6`
 - **项目进度与需求历史**：[docs/project-summary.md](docs/project-summary.md)；初版方案见 [docs/solution.md](docs/solution.md)（部分设计已被简化版取代）
 
 ![HA Relay 服务器网页监控台](docs/images/dashboard.png)
@@ -24,6 +24,7 @@
 | 手写实体白名单，只支持灯和开关 | 加载项不再需要白名单，App 自动读取在线设备的全部实体；命令支持任意 `<域>.<服务>`，界面可开关灯、开关、风扇、`input_boolean`，其余实体显示状态 |
 | bootstrap 文件、管理员 token、权限表、Caddy、多脚本 | 部署只剩一个 relay 容器：`docker-compose.yml` + `.env`；登录账号在 `.env` 配置，设备连上即自动注册，不需要 bootstrap |
 | 输入框弹安全键盘 | 连接页地址、用户名、密码全部使用普通明文输入框（`obscureText: false`、`TextInputType.text`），密码不隐藏、不触发密码输入类型 |
+| 实体太多、找不到要控制的设备 | App 提供“我的面板”和“全部实体”：用户可创建分类，把实体添加为**开关**或**状态显示**并设置显示名；全部实体默认不铺开，可按设备筛选或搜索实体名称 / `entity_id` / 设备名；配置保存在本机 SQLite 数据库，重启自动恢复并自动登录；已移除单独的“快捷示例 · 一键开关灯”卡片 |
 
 > HTTP 明文只适合局域网/测试。如果要暴露到公网，请自行在服务器前加 Nginx/Caddy 等提供 HTTPS，并在 App 中填 `https://` 地址。
 
@@ -90,13 +91,13 @@ python demo/sim_ha.py --device-id ha_demo_002 --name "书房" \
   - USB 真机：可先执行 `adb reverse tcp:8080 tcp:8080`，再填 `127.0.0.1:8080`。
   - **用户名**：`admin`（默认已填好）。
   - **密码**：`admin123`（服务器 `.env` 中修改过就填新密码）。
-- 登录成功后进入设备页：
+- 登录成功后进入设备页（已移除单独的“快捷示例 · 一键开关灯”卡片）：
   - 自动读取所有**在线设备**的全部实体（一次 `states.list` 请求，不再逐个实体查询）；
-  - `light`、`switch`、`fan`、`input_boolean` 实体显示开关，可远程开关；其余实体（传感器、空调状态等）显示当前状态；
-  - 顶部“快捷示例 · 一键开关灯”会取第一台在线设备的第一盏灯；
+  - **我的面板**：展示用户自己创建的控件。点“管理分类”可新建/重命名/删除分类（例如客厅、卧室）；每个控件可以是一个**开关**（显示 Switch，发送 `<域>.turn_on/off`）或一个**状态显示**（只展示当前状态/单位），并可设置显示名称和所属分类；面板顶部可按分类筛选或用搜索框搜索控件；
+  - **全部实体**：默认不铺开所有实体，只显示设备数/实体数提示；可选“全部设备”或某个设备，或在搜索框输入实体名称、`entity_id`、设备名查找；每条实体右侧的“+”会打开“添加控件”对话框，选择开关/状态显示、显示名称和分类；已创建控件的实体会显示编辑按钮；
   - 顶部显示在线设备数、最近同步时间和自动刷新状态；默认每 10 秒自动刷新设备在线状态和全部实体，可手动暂停，App 切后台自动暂停、回前台立即同步；
   - 设备离线、请求超时（默认 HTTP 超时 30 秒）、失败重试（复用同一 `request_id`）都有提示；刷新失败保留已有状态。
-- 登录密码只用于换取会话令牌，仅保存在本次运行内存中，不写入磁盘；App 重启后需要重新登录。
+- **本地数据库记忆**：App 使用设备本地 SQLite（`sqflite`）保存登录服务器地址、用户名与会话令牌（不保存密码）、分类、自定义控件，以及最近一次设备和实体状态缓存。下次打开会自动读取上次连接信息并尝试自动登录；会话失效会清除令牌并提示重新输入密码；退出登录会清除令牌但保留服务器地址和用户名。
 
 **用命令行更新 App**（Windows PowerShell；需要 `adb`，手机开启 USB 调试）：
 
@@ -124,7 +125,7 @@ flutter build apk --debug --dart-define=RELAY_BASE_URL=192.168.1.10:8080
 # 服务器 + 加载项 + 监控台：24 个测试
 cd server && python -m unittest discover -s tests -v
 
-# Flutter：静态检查 + 22 个测试
+# Flutter：静态检查 + 27 个测试
 cd app && flutter analyze && flutter test
 ```
 
@@ -251,10 +252,10 @@ ha-relay-demo/
 │   ├── config.yaml                  HAOS 加载项清单与选项（relay_url、device_name）
 │   ├── Dockerfile / requirements.txt
 │   └── README.md / CHANGELOG.md
-├── app/                             Flutter Android App（版本 1.3.0+5）
-│   ├── lib/                         main / relay_app / devices_page / relay_api / models
+├── app/                             Flutter Android App（版本 1.4.0+6）
+│   ├── lib/                         main / relay_app / devices_page / relay_api / models / store / sqlite_store
 │   ├── android/                     INTERNET 权限、允许明文 HTTP 的网络安全配置
-│   └── test/                        API 与组件测试（22 个）
+│   └── test/                        API 与组件测试（27 个）
 ├── docs/
 │   ├── project-summary.md           进度、历史与需求总结
 │   └── solution.md                  初版方案与路线（部分内容已被简化版取代）
@@ -275,7 +276,7 @@ ha-relay-demo/
 ## 验证记录
 
 - 本机 Python：`cd server && python -m unittest discover -s tests -v` → **24 个测试通过**；覆盖账号登录、会话校验、设备自动注册、`states.list`、任意服务动作、参数校验、未知/离线/超时、幂等与 TTL、连接替换、心跳超时、hello 拒绝与旧数据库迁移、加载项配置/URL 归一化、真实加载项代码 + 假 HA API 的端到端调用、网页监控台页面与会话鉴权等。
-- 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **22 个测试通过**；覆盖裸地址补全、登录、全部实体读取、开关灯/风扇、快捷示例、超时重试、刷新失败保留状态、自动刷新与暂停/恢复、生命周期、普通明文键盘、离线禁用控制等。
+- 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **27 个测试通过**；覆盖裸地址补全、登录与保存连接后自动登录、会话失效清除、全部实体读取、分类管理、把实体添加为开关/状态显示、面板开关发送命令、实体与控件搜索、设备筛选、本地存储持久化、移除快捷示例、超时重试、刷新失败保留状态、自动刷新与暂停/恢复、生命周期、普通明文键盘等。
 - 简化版 CI（提交 `bfb64bd`，2026-12-29）：
   - 服务器镜像工作流 **Build HA Relay Server** 成功（run [`52435194109`](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)）：Python 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:2.0.0` 与 `:latest`、容器内登录 + `overview` 冒烟测试。
   - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52435194197`](https://github.com/thedongcc/ha-relay/actions/runs/52435194197)）：构建并发布 `0.3.0` 多架构镜像。
