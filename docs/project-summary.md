@@ -1,15 +1,17 @@
 # HA Relay 项目总结：进度、历史与需求
 
-> 更新日期：2026-12-29（简化版实现后更新）
+> 更新日期：2026-12-29（v1.7.0 后更新）
 > 仓库：<https://github.com/thedongcc/ha-relay>
 > 本文依据仓库代码、本地测试结果和此前用户反馈整理；尚未在真实 HAOS、真实 Android 手机、真实 Ubuntu Docker 环境完成实机验收。
-> **2026-12-29 最新状态：服务器 2.1.0、加载项 0.4.0、Android App 1.6.0+8。**
+> **2026-12-29 最新状态：服务器 2.1.0、加载项 0.4.0、Android App 1.7.0+9。**
 >
 > **本轮追加（UI 重设计 + HAOS 侧边栏面板 + 权限控制）**：Flutter 引入 `flex_color_scheme`（Material 3）并重设计登录页/同步卡片/标签页/控件卡片/实体列表；服务器监控台用 Tailwind CSS 4 本地编译 CSS（`/static/dashboard.css`，不依赖 CDN）重写；加载项启用 ingress 侧边栏管理面板（管理员可见），支持在线配置 `relay_url`、`device_name`、`read_only`（只读模式）、`allowed_domains`（允许的实体域）并立即热重载重连，通过 Supervisor API 持久化。
 >
 > **App 1.4.0 追加需求（同日）已实现**：实体分类、自定义开关/状态显示并与设备实体匹配、实体与设备搜索、本地 SQLite 记忆配置、移除单独的“快捷示例 · 一键开关灯”。
 >
 > **App 1.5.0 / 加载项 0.3.2 追加需求（同日）已实现**：登录信息完全记忆并自动登录、普通键盘输入优化、手动同步+本地缓存、去重轮询、HAOS 在线/离线指示、超长名称换行显示；加载项心跳超时检测重连、握手失败不再退出。加载项 0.3.2 修复 0.3.1 中无效的 `watchdog: true`（HA 要求该键为 URL 字符串，布尔值会使整个仓库加载失败、加载项搜不到）。
+>
+> **App 1.7.0 追加（2026-12-29）**：底部三界面（面板 / 设备 / 设置）、每台 HAOS 独立面板与本地存储、实体自动匹配开关或状态显示、设置层实体库、修复启动自动登录与 SQLite v3 迁移；普通明文键盘配置保持不变。`flutter analyze` 无问题、16 个 Flutter 测试通过；已发布 [app-v1.7.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.7.0)。
 
 ## 1. 一句话结论
 
@@ -180,6 +182,7 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 | 2026-12-29 | App 面板增强 | App 1.4.0+6：自定义分类、自定义开关/状态显示并匹配实体、实体/设备搜索、本地 SQLite 持久化、自动登录、移除快捷示例；27 个 Flutter 测试通过；CI run 52441938578 发布 `app-v1.4.0` |
 | 2026-12-29 | 登录/同步/指示优化 + 加载项重连 | App 1.5.0+7：登录信息（含密码）本地记忆与自动登录、手动同步+本地缓存、移除轮询、HAOS 在线指示、长名称换行、普通文本输入优化；加载项 0.3.1：心跳超时重连、握手拒绝重试；0.3.2 修复无效 watchdog 配置；26/27 Python + 31 Flutter 测试通过 |
 | 2026-12-29 | UI 重设计 + HAOS 侧边栏与权限 | App 1.6.0+8（flex_color_scheme 重设计）；服务器 2.1.0（Tailwind CSS 4 监控台）；加载项 0.4.0（ingress 侧边栏面板、read_only/allowed_domains 权限、在线修改配置热重载、Supervisor 持久化）；Python 32 测试 + Flutter 31 测试通过 |
+| 2026-12-29 | App 1.7.0：底部三界面、每台 HAOS 独立面板、自动匹配控件、隐藏“全部实体”到设置/实体库 | `1.7.0+9`；Flutter 16 个测试通过；Android run 52484536260 发布 `app-v1.7.0` |
 
 ## 6. 已验证与未验证
 
@@ -202,6 +205,7 @@ HAOS 加载项 ha_relay_bridge 0.3.0
   - Android run [52457755977](https://github.com/thedongcc/ha-relay/actions/runs/52457755977)，发布 [app-v1.6.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.6.0)（最新 Release），APK 144,856,296 字节，SHA-256 `96d13174dfb3bfd6e88c1961962a5052041a426d1b4fbc88e5b181c6889c5c72`。
   - 加载项 run [52457755997](https://github.com/thedongcc/ha-relay/actions/runs/52457755997)，发布 `ha-relay-bridge:0.4.0` 多架构镜像。
   - 服务器 run [52457755802](https://github.com/thedongcc/ha-relay/actions/runs/52457755802)，32 个 Python 测试通过并发布 `ha-relay:2.1.0`。
+- App 1.7.0（提交 `32111a9` / 远端 `be434e8`，2026-12-29）Android run [52484536260](https://github.com/thedongcc/ha-relay/actions/runs/52484536260) 成功，发布 [app-v1.7.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.7.0)，APK 144,844,008 字节，SHA-256 `e2b7312b088d8276dc54b29ee7fb7586da1d6749ab3f581bcd5499aeb016ce56`；本机 `aapt2` 校验 `versionName=1.7.0`/`versionCode=9`，`apksigner` 校验通过，固定更新证书 SHA-256 `46332462b629d5bc119a876f81c6b566a605349ecb99f858444434df22ef99cb`。
 
 ### 6.2 尚未验证（需要现场环境）
 

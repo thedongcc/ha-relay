@@ -9,7 +9,7 @@
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`
-- **当前版本**：服务器 `2.1.0`、加载项 `0.4.0`、Android App `1.6.0+8`
+- **当前版本**：服务器 `2.1.0`、加载项 `0.4.0`、Android App `1.7.0+9`
 - **项目进度与需求历史**：[docs/project-summary.md](docs/project-summary.md)；初版方案见 [docs/solution.md](docs/solution.md)（部分设计已被简化版取代）
 
 ![HA Relay 服务器网页监控台](docs/images/dashboard.png)
@@ -140,7 +140,7 @@ flutter build apk --debug --dart-define=RELAY_BASE_URL=192.168.1.10:8080
 # 服务器 + 加载项 + 监控台：32 个测试
 cd server && python -m unittest discover -s tests -v
 
-# Flutter：静态检查 + 31 个测试
+# Flutter：静态检查 + 16 个测试
 cd app && flutter analyze && flutter test
 ```
 
@@ -270,7 +270,7 @@ ha-relay-demo/
 │   ├── ingress.py / runtime.py / panel.html   侧边栏 HTTP 服务、运行时热重载与权限控制
 │   ├── Dockerfile / requirements.txt
 │   └── README.md / CHANGELOG.md
-├── app/                             Flutter Android App（版本 1.6.0+8）
+├── app/                             Flutter Android App（版本 1.7.0+9）
 │   ├── lib/                         main / relay_app / devices_page / relay_api / models / store / sqlite_store
 │   ├── android/                     INTERNET 权限、允许明文 HTTP 的网络安全配置
 │   └── test/                        API 与组件测试（31 个）
@@ -309,3 +309,6 @@ ha-relay-demo/
   - Android 工作流 **Build Android demo APK** 成功（run [`52457755977`](https://github.com/thedongcc/ha-relay/actions/runs/52457755977)）：`flutter analyze`、31 个测试、签名并发布 [Release app-v1.6.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.6.0)（最新 Release）。资产 `ha-relay-app-debug.apk` 大小 144,856,296 字节，SHA-256 `96d13174dfb3bfd6e88c1961962a5052041a426d1b4fbc88e5b181c6889c5c72`。
   - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52457755997`](https://github.com/thedongcc/ha-relay/actions/runs/52457755997)）：发布 `0.4.0` 多架构镜像（ingress 侧边栏面板、只读/域白名单权限、在线配置热重载）。
   - 服务器工作流 **Build HA Relay Server** 成功（run [`52457755802`](https://github.com/thedongcc/ha-relay/actions/runs/52457755802)）：32 个 Python 测试、构建推送 `ghcr.io/thedongcc/ha-relay:2.1.0` 与 `:latest`、容器冒烟通过。
+- App 1.7.0（提交 `32111a9` / 远端 `be434e8`，2026-12-29）：
+  - Android 工作流 **Build Android demo APK** 成功（run [`52484536260`](https://github.com/thedongcc/ha-relay/actions/runs/52484536260)）：`flutter analyze` 无问题、16 个测试通过、使用固定更新密钥签名并发布 [Release app-v1.7.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.7.0)。资产 `ha-relay-app-debug.apk` 大小 144,844,008 字节，SHA-256 `e2b7312b088d8276dc54b29ee7fb7586da1d6749ab3f581bcd5499aeb016ce56`。
+  - 本机复验：`aapt2` 读出 `versionName=1.7.0`、`versionCode=9`、`minSdk=24`、`targetSdk=36`；`apksigner` 校验通过，签名证书 SHA-256 为 `46332462b629d5bc119a876f81c6b566a605349ecb99f858444434df22ef99cb`（与 1.1.1 起的更新密钥一致）。
