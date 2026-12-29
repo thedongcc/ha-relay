@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sqlite3
+import tempfile
 import time
 import unittest
 
@@ -9,13 +12,13 @@ from aiohttp import WSMsgType
 
 from relay import __version__
 from support import (
-    DEFAULT_ENTITIES,
-    DEMO_USER_TOKEN,
+    DEFAULT_PASSWORD,
+    DEFAULT_USERNAME,
     DEVICE_1,
     DEVICE_2,
-    OTHER_USER_TOKEN,
     RelayTestCase,
     default_response_data,
+    state_data,
 )
 
 
@@ -35,18 +38,22 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         body: object,
         *,
         device_id: str = DEVICE_1,
-        token: str = DEMO_USER_TOKEN,
+        token: object = ...,
     ) -> tuple[int, dict, object]:
+        if token is ...:
+            return await self.http(
+                "POST", command_path(device_id), json_body=body
+            )
         return await self.http(
             "POST", command_path(device_id), token=token, json_body=body
         )
 
-    async def test_health_auth_and_device_list(self) -> None:
+    async def test_health_login_and_auth_required(self) -> None:
         status, data, _ = await self.http("GET", "/healthz", token=None)
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
         self.assertEqual(data["version"], __version__)
-        self.assertEqual(data["protocol"], 1)
+        self.assertEqual(data["protocol"], 2)
 
         status, data, response = await self.http(
             "GET", "/api/v1/devices", token=None
@@ -64,46 +71,80 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 401)
         self.assertEqual(data["error"]["code"], "missing_token")
 
+        status, data = await self.raw_http(
+            "GET", "/api/v1/devices", token=None
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(data["error"]["code"], "missing_token")
+
         status, data, _ = await self.http(
-            "GET", "/api/v1/devices", token="wrong-user-token-000"
+            "GET", "/api/v1/devices", token=self.token + "tampered"
         )
         self.assertEqual(status, 401)
         self.assertEqual(data["error"]["code"], "invalid_token")
 
-        listing = await self.list_devices()
-        self.assertEqual(listing["user"]["user_id"], "demo_user")
-        self.assertEqual(
-            [item["device_id"] for item in listing["devices"]],
-            [DEVICE_1, DEVICE_2],
-        )
-        for item in listing["devices"]:
-            self.assertFalse(item["online"])
-            self.assertIsNone(item["last_seen_at"])
-            self.assertIsInstance(item["allowed_entities"], list)
+        # Login validation: wrong password, wrong username, malformed bodies.
+        for body in (
+            {"username": DEFAULT_USERNAME, "password": "wrong-password"},
+            {"username": "someone-else", "password": DEFAULT_PASSWORD},
+        ):
+            status, data, _ = await self.http(
+                "POST", "/api/v1/login", token=None, json_body=body
+            )
+            self.assertEqual(status, 401, data)
+            self.assertEqual(data["error"]["code"], "invalid_credentials")
 
-        other_listing = await self.list_devices(OTHER_USER_TOKEN)
-        self.assertEqual(other_listing["devices"], [])
-
-        command = {
-            "request_id": "req-no-token-0001",
-            "action": "state.get",
-            "entity_id": "light.demo_kitchen",
-        }
         status, data, _ = await self.http(
-            "POST", command_path(), token=None, json_body=command
+            "POST",
+            "/api/v1/login",
+            token=None,
+            json_body={"username": DEFAULT_USERNAME},
+        )
+        self.assertEqual(status, 422, data)
+        self.assertEqual(data["error"]["code"], "invalid_credentials")
+
+        status, data = await self.raw_http(
+            "POST",
+            "/api/v1/login",
+            token=None,
+            data="{not json",
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["code"], "invalid_json")
+
+        token = await self.login()
+        self.assertTrue(token and token != self.token)
+        status, data, _ = await self.http("GET", "/api/v1/devices", token=token)
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["user"]["user_id"], DEFAULT_USERNAME)
+        self.assertEqual(data["devices"], [])
+
+        status, data, _ = await self.post_command(
+            {
+                "request_id": "req-no-token-0001",
+                "action": "state.get",
+                "entity_id": "light.demo_kitchen",
+            },
+            token=None,
         )
         self.assertEqual(status, 401)
         self.assertEqual(data["error"]["code"], "missing_token")
 
     async def test_bridge_connect_heartbeat_and_command_roundtrip(self) -> None:
-        bridge = await self.connect_bridge()
+        bridge = await self.connect_bridge(name="我的家")
         info = await self.device_info(DEVICE_1)
         self.assertTrue(info["online"])
+        self.assertEqual(info["name"], "我的家")
+        self.assertIsNotNone(info["connected_at"])
         self.assertIsNotNone(info["last_seen_at"])
+        self.assertNotIn("allowed_entities", info)
+        self.assertNotIn("token", info)
         self.assertEqual(
-            info["allowed_entities"], sorted(DEFAULT_ENTITIES[DEVICE_1])
+            [item["device_id"] for item in (await self.list_devices())["devices"]],
+            [DEVICE_1],
         )
-        self.assertFalse((await self.device_info(DEVICE_2))["online"])
 
         # Application-level heartbeat: ping gets pong.
         await bridge.ws.send_json({"type": "ping"})
@@ -125,7 +166,6 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["data"]["entity_id"], "sensor.demo_temperature")
         self.assertEqual(data["data"]["state"], "23.5")
         self.assertEqual(data["data"]["attributes"]["unit_of_measurement"], "°C")
-        self.assertEqual(len(bridge.requests), 1)
         wire = bridge.requests[-1]
         self.assertEqual(wire["type"], "request")
         self.assertEqual(wire["action"], "state.get")
@@ -143,7 +183,6 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["data"]["state"], "on")
         self.assertEqual(data["data"]["entity_id"], "light.demo_kitchen")
-        self.assertEqual(len(bridge.requests), 2)
         self.assertEqual(bridge.requests[-1]["action"], "light.turn_on")
 
         status, data, _ = await self.post_command(
@@ -156,10 +195,35 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["data"]["state"], "off")
 
-    async def test_request_validation_and_narrowed_allowlist(self) -> None:
-        bridge = await self.connect_bridge(allowed=["light.demo_kitchen"])
-        info = await self.device_info(DEVICE_1)
-        self.assertEqual(info["allowed_entities"], ["light.demo_kitchen"])
+        # Any <domain>.<service> action is accepted, even when the service
+        # domain differs from the entity domain (e.g. homeassistant.turn_on).
+        status, data, _ = await self.post_command(
+            {
+                "request_id": "req-cross-domain-0001",
+                "action": "homeassistant.turn_on",
+                "entity_id": "light.demo_kitchen",
+            }
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(bridge.requests[-1]["action"], "homeassistant.turn_on")
+
+        # states.list has no entity_id and returns all entities from the device.
+        status, data, _ = await self.post_command(
+            {"request_id": "req-states-list-0001", "action": "states.list"}
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["data"]["count"], 3)
+        self.assertEqual(len(data["data"]["entities"]), 3)
+        self.assertEqual(
+            [item["entity_id"] for item in data["data"]["entities"]],
+            ["light.demo_kitchen", "switch.demo_plug", "sensor.demo_temperature"],
+        )
+        wire = bridge.requests[-1]
+        self.assertEqual(wire["action"], "states.list")
+        self.assertNotIn("entity_id", wire)
+
+    async def test_request_validation(self) -> None:
+        bridge = await self.connect_bridge()
 
         status, data = await self.raw_http(
             "POST",
@@ -190,7 +254,22 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
             (
                 {
                     "request_id": "req-unsupported-0001",
-                    "action": "light.toggle",
+                    "action": "not-an-action",
+                    "entity_id": "light.demo_kitchen",
+                },
+                "unsupported_action",
+            ),
+            (
+                {
+                    "request_id": "req-unsupported-0002",
+                    "action": "Light.Turn_On",
+                    "entity_id": "light.demo_kitchen",
+                },
+                "unsupported_action",
+            ),
+            (
+                {
+                    "request_id": "req-missing-action-0001",
                     "entity_id": "light.demo_kitchen",
                 },
                 "unsupported_action",
@@ -205,19 +284,10 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
             ),
             (
                 {
-                    "request_id": "req-domain-mismatch-0001",
+                    "request_id": "req-missing-entity-0001",
                     "action": "light.turn_on",
-                    "entity_id": "switch.demo_plug",
                 },
-                "action_entity_mismatch",
-            ),
-            (
-                {
-                    "request_id": "req-not-allowed-0001",
-                    "action": "state.get",
-                    "entity_id": "switch.demo_plug",
-                },
-                "entity_not_allowed",
+                "invalid_entity_id",
             ),
         ]
         for body, expected_code in cases:
@@ -234,10 +304,9 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         # None of the rejected requests should have reached the bridge.
         self.assertEqual(bridge.requests, [])
 
-        # The one allowed entity still works on this narrowed connection.
         status, data, _ = await self.post_command(
             {
-                "request_id": "req-allowed-0001",
+                "request_id": "req-valid-0001",
                 "action": "light.turn_on",
                 "entity_id": "light.demo_kitchen",
             }
@@ -245,25 +314,34 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(len(bridge.requests), 1)
 
-    async def test_permissions_do_not_leak_unknown_devices(self) -> None:
-        bridge = await self.connect_bridge()
+    async def test_unknown_device_and_offline_errors(self) -> None:
         body = {
-            "request_id": "req-permission-0001",
-            "action": "light.turn_on",
+            "request_id": "req-unknown-0001",
+            "action": "state.get",
             "entity_id": "light.demo_kitchen",
         }
-        status, data, _ = await self.post_command(body, token=OTHER_USER_TOKEN)
-        self.assertEqual(status, 403)
-        self.assertEqual(data["error"]["code"], "forbidden")
-
         status, data, _ = await self.post_command(
-            body, device_id="ha_does_not_exist", token=DEMO_USER_TOKEN
+            body, device_id="ha_does_not_exist"
         )
-        self.assertEqual(status, 403)
-        self.assertEqual(data["error"]["code"], "forbidden")
-        self.assertEqual(bridge.requests, [])
+        self.assertEqual(status, 404, data)
+        self.assertEqual(data["error"]["code"], "device_not_found")
 
-        # The permitted user succeeds on the same bridge.
+        bridge = await self.connect_bridge()
+        self.assertEqual(
+            [item["device_id"] for item in (await self.list_devices())["devices"]],
+            [DEVICE_1],
+        )
+        await bridge.close()
+        await self.wait_online(DEVICE_1, False)
+
+        status, data, response = await self.post_command(body)
+        self.assertEqual(status, 503, data)
+        self.assertEqual(data["error"]["code"], "device_offline")
+        self.assertEqual(data["error"]["request_id"], body["request_id"])
+        self.assertEqual(response.headers.get("Retry-After"), "5")
+
+        # A device that connected once stays listed and can be used again.
+        bridge = await self.connect_bridge()
         status, data, _ = await self.post_command(body)
         self.assertEqual(status, 200, data)
         self.assertEqual(len(bridge.requests), 1)
@@ -288,10 +366,25 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["error"]["message"], "实体不存在")
         self.assertEqual(data["error"]["request_id"], request_id)
 
+        bridge.responder = lambda request: {"ok": True, "data": {"entities": "nope"}}
+        status, data, _ = await self.post_command(
+            {"request_id": "req-bad-list-0001", "action": "states.list"}
+        )
+        self.assertEqual(status, 502, data)
+        self.assertEqual(data["error"]["code"], "bridge_protocol_error")
+
+        bridge.responder = lambda request: {
+            "ok": True,
+            "data": {"entities": [{"entity_id": "light.x"}], "count": 1},
+        }
+        status, data, _ = await self.post_command(
+            {"request_id": "req-bad-item-0001", "action": "states.list"}
+        )
+        self.assertEqual(status, 502, data)
+        self.assertEqual(data["error"]["code"], "bridge_protocol_error")
+
         # A semantically invalid success payload is rejected by the gateway.
         bridge.responder = None
-        # Drop the wire request from the earlier responder so we pick up the
-        # request belonging to the pending call below.
         while not bridge.request_queue.empty():
             bridge.request_queue.get_nowait()
         request_id = "req-malformed-response-0001"
@@ -332,20 +425,14 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(data["data"]["state"], "on")
 
-    async def test_offline_timeout_and_retry_with_same_request_id(self) -> None:
+    async def test_timeout_and_retry_with_same_request_id(self) -> None:
+        bridge = await self.connect_bridge()
+        bridge.responder = None
         body = {
             "request_id": "req-timeout-0001",
             "action": "light.turn_on",
             "entity_id": "light.demo_kitchen",
         }
-        status, data, response = await self.post_command(body)
-        self.assertEqual(status, 503, data)
-        self.assertEqual(data["error"]["code"], "device_offline")
-        self.assertEqual(data["error"]["request_id"], body["request_id"])
-        self.assertEqual(response.headers.get("Retry-After"), "5")
-
-        bridge = await self.connect_bridge()
-        bridge.responder = None
         started = time.monotonic()
         status, data, _ = await self.post_command(body)
         elapsed = time.monotonic() - started
@@ -411,11 +498,13 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(bridge.requests), 2)
 
     async def test_new_connection_replaces_old_one(self) -> None:
-        old_bridge = await self.connect_bridge()
-        new_bridge = await self.connect_bridge()
+        old_bridge = await self.connect_bridge(name="旧名字")
+        new_bridge = await self.connect_bridge(name="新名字")
         await self.wait_until(lambda: old_bridge.ws.closed)
         self.assertEqual(old_bridge.ws.close_code, 4001)
-        self.assertTrue((await self.device_info(DEVICE_1))["online"])
+        info = await self.device_info(DEVICE_1)
+        self.assertTrue(info["online"])
+        self.assertEqual(info["name"], "新名字")
 
         status, data, _ = await self.post_command(
             {
@@ -463,20 +552,27 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.close_code, close_code)
         await ws.close()
 
-    async def test_hello_rejections(self) -> None:
-        ws = await self.hello_raw(token="definitely-wrong-token")
-        await self.assert_hello_rejected(
-            ws, error_code="unauthorized", close_code=4401
-        )
-
-        ws = await self.hello_raw(protocol=2)
+    async def test_hello_rejections_and_default_name(self) -> None:
+        ws = await self.hello_raw(protocol=1)
         await self.assert_hello_rejected(
             ws, error_code="unsupported_protocol", close_code=4400
         )
 
-        ws = await self.hello_raw(allowed=["not an entity"])
+        ws = await self.hello_raw(device_id="bad id!")
         await self.assert_hello_rejected(
-            ws, error_code="invalid_entities", close_code=4400
+            ws, error_code="invalid_hello", close_code=4400
+        )
+
+        ws = await self.hello_raw(device_id=None)
+        await self.assert_hello_rejected(
+            ws, error_code="invalid_hello", close_code=4400
+        )
+
+        # A non-hello first frame is rejected.
+        ws = await self.session.ws_connect(self.ws_url + "/ws/bridge")
+        await ws.send_json({"type": "ping"})
+        await self.assert_hello_rejected(
+            ws, error_code="invalid_hello", close_code=4400
         )
 
         # A silent socket gets a hello_error and is closed after the timeout.
@@ -484,7 +580,62 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         await self.assert_hello_rejected(
             silent, error_code="invalid_hello", close_code=4400
         )
-        self.assertFalse((await self.device_info(DEVICE_1))["online"])
+        self.assertEqual((await self.list_devices())["devices"], [])
+
+        # A hello without name still connects and uses a readable default.
+        ws = await self.session.ws_connect(self.ws_url + "/ws/bridge")
+        await ws.send_json(
+            {"type": "hello", "protocol": 2, "device_id": DEVICE_2}
+        )
+        ack = json.loads((await ws.receive(timeout=1.0)).data)
+        self.assertEqual(ack["type"], "hello_ok")
+        self.assertEqual(ack["device_id"], DEVICE_2)
+        info = await self.wait_online(DEVICE_2, True)
+        self.assertEqual(info["name"], "Home Assistant")
+        await ws.close()
+        await self.wait_online(DEVICE_2, False)
+
+
+class OldDatabaseMigrationTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self._old_tmp = tempfile.TemporaryDirectory(prefix="relay-old-db-")
+        path = os.path.join(self._old_tmp.name, "relay.db")
+        conn = sqlite3.connect(path)
+        with conn:
+            conn.executescript(
+                """
+                CREATE TABLE users (user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE);
+                CREATE TABLE devices (device_id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, allowed_entities TEXT NOT NULL DEFAULT '[]', last_seen_at TEXT);
+                CREATE TABLE permissions (user_id TEXT NOT NULL, device_id TEXT NOT NULL, PRIMARY KEY (user_id, device_id));
+                INSERT INTO devices(device_id, name, token_hash, allowed_entities) VALUES ('old_dev', '旧设备', 'abc', '["light.old"]');
+                """
+            )
+        conn.close()
+        await self.start_relay(database_path=path)
+
+    async def asyncTearDown(self) -> None:
+        await self.stop_relay()
+        self._old_tmp.cleanup()
+
+    async def test_old_schema_is_replaced_and_devices_reregister(self) -> None:
+        # Old token/allowlist rows are discarded; login works with the account.
+        self.assertEqual((await self.list_devices())["devices"], [])
+        bridge = await self.connect_bridge(device_id="old_dev", name="新设备")
+        info = await self.device_info("old_dev")
+        self.assertTrue(info["online"])
+        self.assertEqual(info["name"], "新设备")
+        self.assertNotIn("allowed_entities", info)
+        status, data, _ = await self.http(
+            "POST",
+            command_path("old_dev"),
+            json_body={
+                "request_id": "req-migrated-0001",
+                "action": "light.turn_on",
+                "entity_id": "light.old",
+            },
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(bridge.requests[-1]["action"], "light.turn_on")
 
 
 if __name__ == "__main__":

@@ -10,83 +10,126 @@ ADDON_ROOT = Path(__file__).resolve().parents[2]
 if str(ADDON_ROOT) not in sys.path:
     sys.path.insert(0, str(ADDON_ROOT))
 
-from ha_relay_bridge.config import BridgeSettings, load_settings  # noqa: E402
+from ha_relay_bridge.bridge import (  # noqa: E402
+    BridgeRequestError,
+    RelayBridge,
+)
+from ha_relay_bridge.config import (  # noqa: E402
+    BridgeSettings,
+    load_settings,
+    normalize_relay_url,
+)
 from ha_relay_bridge.ha_client import HAError, normalize_state  # noqa: E402
 
 
+class StubHAClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_state(self, entity_id: str) -> dict:
+        return normalize_state({"entity_id": entity_id, "state": "on"})
+
+    async def list_states(self) -> dict:
+        return {"entities": [{"entity_id": "light.a", "state": "on", "attributes": {}}], "count": 1}
+
+    async def call_service(self, action: str, entity_id: str) -> None:
+        self.calls.append((action, entity_id))
+
+
+class RelayUrlTests(unittest.TestCase):
+    def test_normalize_accepts_bare_addresses_and_schemes(self) -> None:
+        cases = {
+            "192.168.1.10:8080": "ws://192.168.1.10:8080/ws/bridge",
+            "relay.example.com": "ws://relay.example.com/ws/bridge",
+            "relay.example.com:9000/": "ws://relay.example.com:9000/ws/bridge",
+            "http://192.168.1.10:8080": "ws://192.168.1.10:8080/ws/bridge",
+            "https://relay.example.com": "wss://relay.example.com/ws/bridge",
+            "https://relay.example.com/": "wss://relay.example.com/ws/bridge",
+            "ws://127.0.0.1:8080/ws/bridge": "ws://127.0.0.1:8080/ws/bridge",
+            "wss://relay.example.com/ws/bridge": "wss://relay.example.com/ws/bridge",
+            "http://relay.example.com/ws/bridge": "ws://relay.example.com/ws/bridge",
+            "wss://relay.example.com/custom": "wss://relay.example.com/custom/ws/bridge",
+            "  http://192.168.1.10:8080/  ": "ws://192.168.1.10:8080/ws/bridge",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_relay_url(raw), expected)
+
+    def test_normalize_rejects_invalid_addresses(self) -> None:
+        for raw in ("", "   ", "ftp://relay.example.com", "ws://", "relay.example.com:99999"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    normalize_relay_url(raw)
+
+
 class AddonConfigTests(unittest.TestCase):
-    def test_load_settings_from_options_file(self) -> None:
+    def test_load_settings_from_minimal_options_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "options.json"
             path.write_text(
                 json.dumps(
                     {
-                        "relay_url": "wss://relay.example.com/ws/bridge",
-                        "device_id": "ha_001",
-                        "device_token": "secret-device-token",
-                        "allowed_entities": ["light.a", "switch.b"],
+                        "relay_url": "192.168.1.10:8080",
+                        "device_name": "我的家",
                     }
                 ),
                 encoding="utf-8",
             )
-            settings = load_settings(
-                {"SUPERVISOR_TOKEN": "fake-supervisor-token"}, options_path=str(path)
-            )
-        self.assertEqual(settings.relay_url, "wss://relay.example.com/ws/bridge")
-        self.assertEqual(settings.device_id, "ha_001")
-        self.assertEqual(settings.device_token, "secret-device-token")
-        self.assertEqual(settings.allowed_entities, ("light.a", "switch.b"))
-        self.assertEqual(settings.ha_url, "http://supervisor/core/api")
-        self.assertEqual(settings.supervisor_token, "fake-supervisor-token")
-        self.assertEqual(settings.default_ping_interval_s, 20.0)
+            env = {"SUPERVISOR_TOKEN": "fake-supervisor-token", "RELAY_DATA_DIR": tmp}
+            settings = load_settings(env, options_path=str(path))
+            self.assertEqual(settings.relay_url, "ws://192.168.1.10:8080/ws/bridge")
+            self.assertTrue(settings.device_id.startswith("ha_"))
+            self.assertEqual(len(settings.device_id), 11)
+            self.assertEqual(settings.device_name, "我的家")
+            self.assertEqual(settings.ha_url, "http://supervisor/core/api")
+            self.assertEqual(settings.supervisor_token, "fake-supervisor-token")
+            self.assertEqual(settings.default_ping_interval_s, 20.0)
 
-    def test_env_overrides_and_entity_deduplication(self) -> None:
-        env = {
-            "RELAY_URL": "ws://127.0.0.1:8080/ws/bridge",
-            "DEVICE_ID": "ha_local",
-            "DEVICE_TOKEN": "local-token",
-            "ALLOWED_ENTITIES": "light.a, switch.b,light.a",
-            "HA_URL": "http://127.0.0.1:8123/api",
-        }
-        settings = load_settings(env, options_path="does-not-exist.json")
-        self.assertEqual(settings.allowed_entities, ("light.a", "switch.b"))
-        self.assertEqual(settings.ha_url, "http://127.0.0.1:8123/api")
-        self.assertEqual(settings.supervisor_token, "")
+            # The generated device id is persisted in /data and reused.
+            again = load_settings(env, options_path=str(path))
+            self.assertEqual(again.device_id, settings.device_id)
 
-    def test_rejects_cleartext_ws_to_remote_host(self) -> None:
-        with self.assertRaises(ValueError):
-            load_settings(
-                {
-                    "RELAY_URL": "ws://relay.example.com/ws/bridge",
-                    "DEVICE_ID": "ha_001",
-                    "DEVICE_TOKEN": "secret",
-                    "ALLOWED_ENTITIES": "light.a",
-                    "HA_URL": "http://127.0.0.1:8123/api",
-                },
-                options_path="does-not-exist.json",
-            )
+    def test_env_overrides_and_default_device_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "RELAY_URL": "http://relay.example.com:8080",
+                "DEVICE_ID": "ha_local",
+                "DEVICE_NAME": "书房",
+                "HA_URL": "http://127.0.0.1:8123/api",
+                "RELAY_DATA_DIR": tmp,
+            }
+            settings = load_settings(env, options_path="does-not-exist.json")
+            self.assertEqual(settings.relay_url, "ws://relay.example.com:8080/ws/bridge")
+            self.assertEqual(settings.device_id, "ha_local")
+            self.assertEqual(settings.device_name, "书房")
+            self.assertEqual(settings.ha_url, "http://127.0.0.1:8123/api")
+            self.assertEqual(settings.supervisor_token, "")
 
-    def test_requires_token_entities_and_supervisor_token(self) -> None:
-        common = {
-            "relay_url": "wss://relay.example.com/ws/bridge",
-            "device_id": "ha_001",
-            "device_token": "secret",
-            "allowed_entities": ("light.a",),
-        }
-        with self.assertRaises(ValueError):
-            BridgeSettings(**{**common, "device_token": ""})
-        with self.assertRaises(ValueError):
-            BridgeSettings(**{**common, "allowed_entities": ()})
-        with self.assertRaises(ValueError):
-            load_settings(
-                {
-                    "RELAY_URL": common["relay_url"],
-                    "DEVICE_ID": "ha_001",
-                    "DEVICE_TOKEN": "secret",
-                    "ALLOWED_ENTITIES": "light.a",
-                },
-                options_path="does-not-exist.json",
-            )
+            path = Path(tmp) / "options.json"
+            path.write_text(json.dumps({"relay_url": "http://relay.example.com"}), encoding="utf-8")
+            defaults = load_settings(env, options_path=str(path))
+            self.assertEqual(defaults.device_name, "书房")  # env wins over options
+
+    def test_requires_relay_url_and_supervisor_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"RELAY_DATA_DIR": tmp, "SUPERVISOR_TOKEN": "token"}
+            with self.assertRaises(ValueError):
+                load_settings({**base}, options_path="does-not-exist.json")
+            with self.assertRaises(ValueError):
+                load_settings(
+                    {
+                        "RELAY_URL": "192.168.1.10:8080",
+                        "RELAY_DATA_DIR": tmp,
+                    },
+                    options_path="does-not-exist.json",
+                )
+            with self.assertRaises(ValueError):
+                load_settings(
+                    {**base, "RELAY_URL": "192.168.1.10:8080", "DEVICE_ID": "bad id!"},
+                    options_path="does-not-exist.json",
+                )
+            with self.assertRaises(ValueError):
+                BridgeSettings(relay_url="ws://host/ws/bridge", device_id="ha_1", device_name="  ")
 
     def test_normalize_state(self) -> None:
         normalized = normalize_state(
@@ -108,6 +151,38 @@ class AddonConfigTests(unittest.TestCase):
         with self.assertRaises(HAError) as caught:
             normalize_state({"entity_id": "light.a"})
         self.assertEqual(caught.exception.code, "ha_invalid_response")
+
+
+class BridgeExecuteTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.ha = StubHAClient()
+        self.settings = BridgeSettings(
+            relay_url="ws://127.0.0.1:8080/ws/bridge", device_id="ha_test"
+        )
+        self.bridge = RelayBridge(self.settings, self.ha)  # type: ignore[arg-type]
+
+    async def test_execute_handles_generic_services_and_list(self) -> None:
+        listed = await self.bridge._execute("states.list", None)
+        self.assertEqual(listed["count"], 1)
+
+        state = await self.bridge._execute("fan.turn_on", "fan.bedroom")
+        self.assertEqual(state["entity_id"], "fan.bedroom")
+        self.assertEqual(self.ha.calls, [("fan.turn_on", "fan.bedroom")])
+
+        state = await self.bridge._execute("homeassistant.toggle", "light.kitchen")
+        self.assertEqual(state["state"], "on")
+        self.assertEqual(self.ha.calls[-1], ("homeassistant.toggle", "light.kitchen"))
+
+    async def test_execute_rejects_bad_action_or_entity(self) -> None:
+        with self.assertRaises(BridgeRequestError) as caught:
+            await self.bridge._execute("not an action", "light.kitchen")
+        self.assertEqual(caught.exception.code, "action_not_allowed")
+        with self.assertRaises(BridgeRequestError) as caught:
+            await self.bridge._execute("light.turn_on", "Not An Entity")
+        self.assertEqual(caught.exception.code, "invalid_entity_id")
+        with self.assertRaises(BridgeRequestError):
+            await self.bridge._execute("light.turn_on", None)
+        self.assertEqual(self.ha.calls, [])
 
 
 if __name__ == "__main__":

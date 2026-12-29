@@ -8,17 +8,29 @@ import 'package:http/testing.dart';
 
 void main() {
   group('RelayApiClient', () {
-    test('normalizes base URL and rejects malformed input', () {
+    test('normalizes bare addresses to http and rejects malformed input', () {
       expect(
         RelayApiClient.normalizeBaseUrl(' https://relay.example.com/// '),
         'https://relay.example.com',
       );
       expect(
-        () => RelayApiClient.normalizeBaseUrl(''),
-        throwsA(isA<FormatException>()),
+        RelayApiClient.normalizeBaseUrl('192.168.1.10:8080'),
+        'http://192.168.1.10:8080',
       );
       expect(
-        () => RelayApiClient.normalizeBaseUrl('relay.example.com:8080'),
+        RelayApiClient.normalizeBaseUrl('relay.example.com'),
+        'http://relay.example.com',
+      );
+      expect(
+        RelayApiClient.normalizeBaseUrl('http://relay.example.com:8080/ws/bridge'),
+        'http://relay.example.com:8080',
+      );
+      expect(
+        RelayApiClient.normalizeBaseUrl('192.168.1.10:8080/'),
+        'http://192.168.1.10:8080',
+      );
+      expect(
+        () => RelayApiClient.normalizeBaseUrl(''),
         throwsA(isA<FormatException>()),
       );
       expect(
@@ -31,9 +43,69 @@ void main() {
         ),
         throwsA(isA<FormatException>()),
       );
+      expect(
+        () => RelayApiClient.normalizeBaseUrl('relay.example.com:8080#frag'),
+        throwsA(isA<FormatException>()),
+      );
     });
 
-    test('listDevices sends the bearer token and parses the listing', () async {
+    test('login posts username and password and stores the session token', () async {
+      late http.Request seen;
+      final client = RelayApiClient(
+        baseUrl: '192.168.1.10:8080',
+        client: MockClient((request) async {
+          seen = request;
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'token': 'session-token-1',
+              'user': {'user_id': 'admin', 'display_name': 'admin'},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      final user = await client.login(username: 'admin', password: 'secret');
+
+      expect(seen.method, 'POST');
+      expect(seen.url.toString(), 'http://192.168.1.10:8080/api/v1/login');
+      expect(jsonDecode(seen.body), {'username': 'admin', 'password': 'secret'});
+      expect(seen.headers.containsKey('authorization'), isFalse);
+      expect(user.userId, 'admin');
+      expect(client.token, 'session-token-1');
+    });
+
+    test('login failure maps to a non-retryable RelayApiException', () async {
+      final client = RelayApiClient(
+        baseUrl: 'http://relay.example.com',
+        client: MockClient((request) async {
+          return http.Response(
+            jsonEncode({
+              'ok': false,
+              'error': {'code': 'invalid_credentials', 'message': '用户名或密码错误'},
+            }),
+            401,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      await expectLater(
+        client.login(username: 'admin', password: 'bad'),
+        throwsA(
+          isA<RelayApiException>()
+              .having((error) => error.code, 'code', 'invalid_credentials')
+              .having((error) => error.statusCode, 'statusCode', 401)
+              .having((error) => error.isRetryable, 'isRetryable', isFalse)
+              .having((error) => error.message, 'message', '用户名或密码错误'),
+        ),
+      );
+      expect(client.token, isEmpty);
+    });
+
+    test('listDevices sends the session token and parses the listing', () async {
       late http.Request seen;
       final client = RelayApiClient(
         baseUrl: 'https://relay.example.com/',
@@ -43,14 +115,14 @@ void main() {
           return http.Response(
             jsonEncode({
               'ok': true,
-              'user': {'user_id': 'u_demo', 'display_name': '演示用户'},
+              'user': {'user_id': 'admin', 'display_name': 'admin'},
               'devices': [
                 {
                   'device_id': 'ha_001',
                   'name': '我的家',
                   'online': true,
+                  'connected_at': '2026-01-01T00:00:00Z',
                   'last_seen_at': '2026-01-01T00:00:00Z',
-                  'allowed_entities': ['light.kitchen', 'sensor.temperature'],
                 },
               ],
             }),
@@ -66,15 +138,68 @@ void main() {
       expect(seen.url.toString(), 'https://relay.example.com/api/v1/devices');
       expect(seen.headers['authorization'], 'Bearer demo-token');
       expect(seen.headers['accept'], 'application/json');
-      expect(listing.user.userId, 'u_demo');
-      expect(listing.user.displayName, '演示用户');
+      expect(listing.user.userId, 'admin');
       expect(listing.devices, hasLength(1));
       expect(listing.devices.single.deviceId, 'ha_001');
+      expect(listing.devices.single.name, '我的家');
       expect(listing.devices.single.online, isTrue);
-      expect(listing.devices.single.allowedEntities, [
-        'light.kitchen',
-        'sensor.temperature',
-      ]);
+    });
+
+    test('listEntities posts states.list and parses every entity', () async {
+      late http.Request seen;
+      final client = RelayApiClient(
+        baseUrl: 'http://relay.example.com:8080',
+        token: 'session-token',
+        client: MockClient((request) async {
+          seen = request;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'request_id': body['request_id'],
+              'data': {
+                'count': 2,
+                'entities': [
+                  {
+                    'entity_id': 'light.kitchen',
+                    'state': 'on',
+                    'attributes': {'friendly_name': '厨房灯'},
+                    'last_changed': '2026-01-01T00:00:00Z',
+                    'last_updated': null,
+                  },
+                  {
+                    'entity_id': 'sensor.temperature',
+                    'state': '24.5',
+                    'attributes': {
+                      'friendly_name': '室内温度',
+                      'unit_of_measurement': '°C',
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      final entities = await client.listEntities('ha_001');
+
+      expect(seen.method, 'POST');
+      expect(
+        seen.url.toString(),
+        'http://relay.example.com:8080/api/v1/devices/ha_001/commands',
+      );
+      expect(seen.headers['authorization'], 'Bearer session-token');
+      final body = jsonDecode(seen.body) as Map<String, dynamic>;
+      expect(body['action'], 'states.list');
+      expect(body.keys, isNot(contains('entity_id')));
+      expect(body['request_id'], isA<String>());
+      expect(entities, hasLength(2));
+      expect(entities.first.entityId, 'light.kitchen');
+      expect(entities.first.isOn, isTrue);
+      expect(entities.last.unit, '°C');
     });
 
     test(
@@ -219,7 +344,7 @@ void main() {
             utf8.encode(
               jsonEncode({
                 'ok': false,
-                'error': {'code': 'invalid_token', 'message': '用户令牌无效'},
+                'error': {'code': 'invalid_token', 'message': '登录已失效，请重新登录'},
               }),
             ),
             401,
@@ -235,7 +360,7 @@ void main() {
               .having((error) => error.code, 'code', 'invalid_token')
               .having((error) => error.statusCode, 'statusCode', 401)
               .having((error) => error.isRetryable, 'isRetryable', isFalse)
-              .having((error) => error.message, 'message', '用户令牌无效'),
+              .having((error) => error.message, 'message', '登录已失效，请重新登录'),
         ),
       );
     });

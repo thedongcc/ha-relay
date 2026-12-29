@@ -179,6 +179,19 @@
       font: 600 0.9em var(--mono);
     }
     .field-label { display: block; margin-bottom: 8px; color: var(--ink-soft); font-size: 12.5px; font-weight: 700; }
+    .login-input {
+      width: 100%;
+      height: 52px;
+      padding: 0 15px;
+      border: 1.5px solid #d7e1ed;
+      border-radius: 14px;
+      color: var(--ink);
+      background: #fbfdff;
+      font-size: 15px;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .login-input::placeholder { color: var(--faint); }
+    .login-input:focus { outline: 0; border-color: var(--blue); box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.1); }
     .password-wrap { position: relative; }
     .password-wrap input {
       width: 100%;
@@ -496,14 +509,16 @@
             <rect x="5" y="10" width="14" height="10" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none"/>
           </svg>
         </div>
-        <p class="kicker">管理员入口</p>
+        <p class="kicker">账号登录</p>
         <h2 id="login-title">登录设备监控台</h2>
-        <p class="lede">输入中继服务器配置的 <code>RELAY_ADMIN_TOKEN</code>，查看已接入的 HAOS 设备和实时在线状态。</p>
+        <p class="lede">使用服务器 <code>.env</code> 中配置的账号密码登录（初始账号 <code>admin</code>，初始密码见部署输出），查看已接入的 HAOS 设备和实时在线状态。</p>
         <form class="login-form" id="login-form" novalidate>
-          <label class="field-label" for="admin-token">管理员令牌</label>
+          <label class="field-label" for="login-username">用户名</label>
+          <input class="login-input" id="login-username" name="username" type="text" value="admin" placeholder="admin" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="login-error">
+          <label class="field-label" for="login-password" style="margin-top: 14px;">密码</label>
           <div class="password-wrap">
-            <input id="admin-token" name="admin-token" type="password" placeholder="请输入管理员令牌" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="login-error">
-            <button class="text-button" id="toggle-token" type="button" aria-label="显示管理员令牌" aria-pressed="false">显示</button>
+            <input id="login-password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-describedby="login-error">
+            <button class="text-button" id="toggle-password" type="button" aria-label="显示密码" aria-pressed="false">显示</button>
           </div>
           <p class="form-error" id="login-error" role="alert" hidden></p>
           <button class="button primary" id="login-button" type="submit">
@@ -513,7 +528,7 @@
         </form>
         <p class="privacy">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 2.8 8.2 7 10 4.2-1.8 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
-          <span>令牌只保存在当前浏览器标签页，关闭标签页后会自动清除。</span>
+          <span>登录令牌只保存在当前浏览器标签页，关闭标签页后会自动清除。</span>
         </p>
       </div>
     </section>
@@ -582,7 +597,7 @@
         <div class="empty-state" id="loading-view"><div class="spinner" aria-hidden="true"></div><span>正在读取设备状态…</span></div>
         <div class="empty-state" id="empty-view" hidden>
           <strong>还没有已注册的 HAOS 设备</strong>
-          <span>请在服务器初始化数据中添加设备与访问权限，然后让 HAOS 加载项连接到本中继。</span>
+          <span>请在 HAOS 的 HA Relay Bridge 加载项配置中填写本服务器地址并启动，加载项连接后会自动出现在这里。</span>
         </div>
         <div class="empty-state" id="no-match-view" hidden>
           <strong>没有符合条件的设备</strong>
@@ -616,10 +631,6 @@
           <dd><span class="meta-relative uptime-relative"></span><span class="meta-absolute uptime-absolute"></span></dd>
         </div>
       </dl>
-      <div class="entities">
-        <div class="entities-head"><span>允许控制的实体</span><span class="entity-count"></span></div>
-        <div class="entity-chips"></div>
-      </div>
     </article>
   </template>
 
@@ -629,7 +640,7 @@
     (() => {
       'use strict';
 
-      const TOKEN_KEY = 'ha-relay-admin-token';
+      const TOKEN_KEY = 'ha-relay-session-token';
       const REFRESH_MS = 5000;
       const state = {
         token: '',
@@ -650,8 +661,9 @@
         loginError: document.getElementById('login-error'),
         loginButton: document.getElementById('login-button'),
         loginButtonLabel: document.getElementById('login-button-label'),
-        tokenInput: document.getElementById('admin-token'),
-        toggleToken: document.getElementById('toggle-token'),
+        usernameInput: document.getElementById('login-username'),
+        passwordInput: document.getElementById('login-password'),
+        togglePassword: document.getElementById('toggle-password'),
         dashboardView: document.getElementById('dashboard-view'),
         refreshButton: document.getElementById('refresh-button'),
         logoutButton: document.getElementById('logout-button'),
@@ -690,21 +702,14 @@
         if (payload && payload.error && payload.error.message) {
           return payload.error.message;
         }
-        if (status === 401) return '管理员令牌无效';
+        if (status === 401) return '用户名或密码错误';
         return '服务器返回错误（HTTP ' + status + '）';
       }
 
-      async function requestOverview(token) {
+      async function requestJson(path, options) {
         let response;
         try {
-          response = await fetch('/api/v1/admin/overview', {
-            method: 'GET',
-            cache: 'no-store',
-            headers: {
-              'Accept': 'application/json',
-              'Authorization': 'Bearer ' + token
-            }
-          });
+          response = await fetch(path, Object.assign({ cache: 'no-store' }, options || {}));
         } catch (_) {
           throw new Error('无法连接中继服务器，请检查网络或服务是否正在运行。');
         }
@@ -715,6 +720,16 @@
           payload = null;
         }
         return { response, payload };
+      }
+
+      function requestOverview(token) {
+        return requestJson('/api/v1/overview', {
+          method: 'GET',
+          headers: {
+            'Accept': 'application/json',
+            'Authorization': 'Bearer ' + token
+          }
+        });
       }
 
       function setLoginError(message) {
@@ -784,17 +799,18 @@
         el.loginView.hidden = false;
         el.refreshButton.hidden = true;
         el.logoutButton.hidden = true;
-        el.tokenInput.value = '';
-        el.tokenInput.type = 'password';
-        el.toggleToken.textContent = '显示';
-        el.toggleToken.setAttribute('aria-pressed', 'false');
-        el.toggleToken.setAttribute('aria-label', '显示管理员令牌');
+        el.passwordInput.value = '';
+        el.passwordInput.type = 'password';
+        el.togglePassword.textContent = '显示';
+        el.togglePassword.setAttribute('aria-pressed', 'false');
+        el.togglePassword.setAttribute('aria-label', '显示密码');
+        if (!el.usernameInput.value) el.usernameInput.value = 'admin';
         setDashboardBusy(false);
         setLoginBusy(false);
         setLoginError(message || '');
         setSync('is-loading', '等待登录');
         renderDashboard();
-        el.tokenInput.focus();
+        el.passwordInput.focus();
       }
 
       function enterDashboard(token, payload) {
@@ -810,7 +826,7 @@
         el.dashboardView.hidden = false;
         el.refreshButton.hidden = false;
         el.logoutButton.hidden = false;
-        el.tokenInput.value = '';
+        el.passwordInput.value = '';
         clearError();
         setLoginError('');
         setSync('is-online', '实时连接');
@@ -821,24 +837,35 @@
       async function handleLogin(event) {
         event.preventDefault();
         if (state.loginBusy) return;
-        const token = el.tokenInput.value.trim();
-        if (!token) {
-          setLoginError('请输入管理员令牌。');
-          el.tokenInput.focus();
+        const username = el.usernameInput.value.trim();
+        const password = el.passwordInput.value;
+        if (!username || !password) {
+          setLoginError('请输入用户名和密码。');
+          (username ? el.passwordInput : el.usernameInput).focus();
           return;
         }
         setLoginBusy(true);
         setLoginError('');
         try {
+          const loginResult = await requestJson('/api/v1/login', {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: username, password: password })
+          });
+          const loginResponse = loginResult.response;
+          const loginPayload = loginResult.payload;
+          if (!loginResponse.ok || !loginPayload || typeof loginPayload.token !== 'string') {
+            setLoginError(
+              loginResponse.status === 401
+                ? '用户名或密码错误，请重试。'
+                : errorMessage(loginPayload, loginResponse.status)
+            );
+            return;
+          }
+          const token = loginPayload.token;
           const { response, payload } = await requestOverview(token);
           if (!response.ok) {
-            if (response.status === 401) {
-              setLoginError('管理员令牌无效，请检查后重试。');
-            } else if (response.status === 503) {
-              setLoginError(errorMessage(payload, 503) + '。请在服务器环境变量设置 RELAY_ADMIN_TOKEN 并重启服务。');
-            } else {
-              setLoginError(errorMessage(payload, response.status));
-            }
+            setLoginError(errorMessage(payload, response.status));
             return;
           }
           if (!isValidPayload(payload)) {
@@ -863,11 +890,8 @@
         }
         try {
           const { response, payload } = await requestOverview(state.token);
-          if (response.status === 401 || response.status === 503) {
-            const message = response.status === 503
-              ? errorMessage(payload, 503) + '。请在服务器环境变量设置 RELAY_ADMIN_TOKEN 并重启服务。'
-              : '管理员令牌已失效，请重新登录。';
-            showLogin(message);
+          if (response.status === 401) {
+            showLogin('登录已失效，请重新登录。');
             return;
           }
           if (!response.ok) {
@@ -910,22 +934,6 @@
         pill.classList.toggle('is-online', Boolean(device.online));
         pill.classList.toggle('is-offline', !device.online);
         card.querySelector('.status-text').textContent = device.online ? '在线' : '离线';
-
-        const chips = card.querySelector('.entity-chips');
-        const entities = Array.isArray(device.allowed_entities) ? device.allowed_entities : [];
-        entities.forEach((entity) => {
-          const chip = document.createElement('span');
-          chip.className = 'entity-chip';
-          chip.textContent = String(entity);
-          chips.appendChild(chip);
-        });
-        if (entities.length === 0) {
-          const empty = document.createElement('span');
-          empty.className = 'entity-empty';
-          empty.textContent = '未配置可控制实体';
-          chips.appendChild(empty);
-        }
-        card.querySelector('.entity-count').textContent = entities.length + ' 个';
         return card;
       }
 
@@ -1080,13 +1088,13 @@
       }
 
       el.loginForm.addEventListener('submit', handleLogin);
-      el.toggleToken.addEventListener('click', () => {
-        const show = el.tokenInput.type === 'password';
-        el.tokenInput.type = show ? 'text' : 'password';
-        el.toggleToken.textContent = show ? '隐藏' : '显示';
-        el.toggleToken.setAttribute('aria-pressed', show ? 'true' : 'false');
-        el.toggleToken.setAttribute('aria-label', show ? '隐藏管理员令牌' : '显示管理员令牌');
-        el.tokenInput.focus();
+      el.togglePassword.addEventListener('click', () => {
+        const show = el.passwordInput.type === 'password';
+        el.passwordInput.type = show ? 'text' : 'password';
+        el.togglePassword.textContent = show ? '隐藏' : '显示';
+        el.togglePassword.setAttribute('aria-pressed', show ? 'true' : 'false');
+        el.togglePassword.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+        el.passwordInput.focus();
       });
       el.refreshButton.addEventListener('click', () => loadOverview());
       el.bannerRetryButton.addEventListener('click', () => loadOverview());

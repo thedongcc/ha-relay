@@ -1,7 +1,7 @@
 name: "HA Relay Bridge"
-version: "0.2.0"
+version: "0.3.0"
 slug: "ha_relay_bridge"
-description: "Outbound-only WebSocket bridge that lets the HA Relay app control selected Home Assistant entities from anywhere."
+description: "Outbound WebSocket bridge that connects your Home Assistant to the HA Relay app."
 url: "https://github.com/thedongcc/ha-relay/tree/main/ha_relay_bridge"
 image: "ghcr.io/thedongcc/ha-relay-bridge"
 arch:
@@ -12,14 +12,8 @@ boot: "auto"
 init: false
 homeassistant_api: true
 options:
-  relay_url: "wss://relay.example.com/ws/bridge"
-  device_id: "ha_demo_001"
-  device_token: ""
-  allowed_entities:
-    - "light.demo_kitchen"
+  relay_url: ""
+  device_name: "Home Assistant"
 schema:
-  relay_url: "url"
-  device_id: "str"
-  device_token: "password"
-  allowed_entities:
-    - "str"
+  relay_url: "str"
+  device_name: "str?"

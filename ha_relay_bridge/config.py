@@ -5,20 +5,55 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
+DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+DEFAULT_DEVICE_NAME = "Home Assistant"
+
+
+def normalize_relay_url(raw: str) -> str:
+    """Turn a bare server address into the bridge WebSocket URL.
+
+    Accepted inputs: ``192.168.1.10:8080``, ``relay.example.com``,
+    ``http://host:8080``, ``https://host``, ``ws://host:8080/ws/bridge`` and
+    ``wss://host/ws/bridge``.  Plain HTTP addresses map to ``ws://`` so the
+    server works without any TLS certificate.
+    """
+
+    value = raw.strip()
+    if not value:
+        raise ValueError("relay_url is required (for example 192.168.1.10:8080)")
+    if "://" not in value:
+        value = "ws://" + value
+    parsed = urlparse(value)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https", "ws", "wss") or not parsed.hostname:
+        raise ValueError("relay_url must be a server address such as 192.168.1.10:8080")
+    ws_scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}[scheme]
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/ws/bridge"):
+        path = path + "/ws/bridge"
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("relay_url has an invalid port") from exc
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    return urlunparse((ws_scheme, netloc, path, "", "", ""))
 
 
 @dataclass(frozen=True)
 class BridgeSettings:
     relay_url: str
     device_id: str
-    device_token: str
-    allowed_entities: tuple[str, ...]
+    device_name: str = DEFAULT_DEVICE_NAME
     ha_url: str = "http://supervisor/core/api"
     supervisor_token: str = ""
     ha_timeout_s: float = 10.0
@@ -27,22 +62,13 @@ class BridgeSettings:
     default_ping_interval_s: float = 20.0
 
     def __post_init__(self) -> None:
-        if not self.device_id or not self.device_token:
-            raise ValueError("device_id and device_token are required")
+        if not self.device_id or not DEVICE_ID_RE.fullmatch(self.device_id):
+            raise ValueError("device_id must be 1-64 characters of [A-Za-z0-9_-]")
         parsed = urlparse(self.relay_url)
         if parsed.scheme not in ("ws", "wss") or not parsed.hostname:
-            raise ValueError("relay_url must be a ws:// or wss:// URL")
-        # A device token must never cross the network in clear text.  Plain ws
-        # is allowed only for local loopback development / tests.
-        if parsed.scheme == "ws" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
-            raise ValueError("refusing cleartext ws:// for a non-loopback relay; use wss://")
-        if not self.allowed_entities:
-            raise ValueError("allowed_entities must contain at least one entity id")
-        for entity_id in self.allowed_entities:
-            if not ENTITY_ID_RE.fullmatch(entity_id):
-                raise ValueError(f"invalid entity id in allowed_entities: {entity_id!r}")
-        if len(set(self.allowed_entities)) != len(self.allowed_entities):
-            raise ValueError("allowed_entities contains duplicates")
+            raise ValueError("relay_url must resolve to a ws:// or wss:// URL")
+        if not self.device_name.strip():
+            raise ValueError("device_name must not be empty")
         if self.ha_timeout_s <= 0 or self.reconnect_min_s <= 0 or self.reconnect_max_s < self.reconnect_min_s:
             raise ValueError("timeouts and reconnect delays must be positive")
         if not self.ha_url.startswith(("http://", "https://")):
@@ -71,15 +97,24 @@ def _read_options(path: Path) -> Mapping[str, object]:
     return data
 
 
-def _parse_entities(raw: object) -> tuple[str, ...]:
-    if isinstance(raw, str):
-        items = [item.strip() for item in raw.split(",") if item.strip()]
-    elif isinstance(raw, (list, tuple)) and all(isinstance(item, str) for item in raw):
-        items = [item.strip() for item in raw if item.strip()]
-    else:
-        raise ValueError("allowed_entities must be a list of strings or a comma-separated string")
-    # De-duplicate while preserving deterministic order.
-    return tuple(dict.fromkeys(items))
+def load_or_create_device_id(data_dir: Path) -> str:
+    """Return a stable device id for this add-on installation."""
+
+    path = data_dir / "device_id"
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        existing = ""
+    if existing and DEVICE_ID_RE.fullmatch(existing):
+        return existing
+    generated = "ha_" + secrets.token_hex(4)
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(generated + "\n", encoding="utf-8")
+    except OSError:
+        # A read-only /data still lets the bridge work for this run.
+        pass
+    return generated
 
 
 def load_settings(
@@ -93,20 +128,26 @@ def load_settings(
         value = env.get(env_name)
         if value is not None and value != "":
             return value
-        if option_name in options:
+        if option_name in options and options[option_name] not in (None, ""):
             return options[option_name]
         return default
 
-    relay_url = pick("RELAY_URL", "relay_url")
-    device_id = pick("DEVICE_ID", "device_id")
-    device_token = pick("DEVICE_TOKEN", "device_token")
-    entities_raw = pick("ALLOWED_ENTITIES", "allowed_entities")
-    if not isinstance(relay_url, str) or not isinstance(device_id, str) or not isinstance(device_token, str):
-        raise ValueError("RELAY_URL, DEVICE_ID and DEVICE_TOKEN are required strings")
-    if entities_raw is None:
-        raise ValueError("ALLOWED_ENTITIES / allowed_entities is required")
-    if not device_token:
-        raise ValueError("device_token is empty; configure it in the add-on options")
+    relay_url_raw = pick("RELAY_URL", "relay_url")
+    if not isinstance(relay_url_raw, str):
+        raise ValueError("relay_url is required (for example 192.168.1.10:8080)")
+    relay_url = normalize_relay_url(relay_url_raw)
+
+    device_id_raw = pick("DEVICE_ID", "device_id")
+    if isinstance(device_id_raw, str) and device_id_raw.strip():
+        device_id = device_id_raw.strip()
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            raise ValueError("device_id must be 1-64 characters of [A-Za-z0-9_-]")
+    else:
+        data_dir = Path(str(env.get("RELAY_DATA_DIR", "/data")))
+        device_id = load_or_create_device_id(data_dir)
+
+    device_name_raw = pick("DEVICE_NAME", "device_name", DEFAULT_DEVICE_NAME)
+    device_name = str(device_name_raw).strip()[:80] or DEFAULT_DEVICE_NAME
 
     ha_url = str(pick("HA_URL", "ha_url", "http://supervisor/core/api"))
     supervisor_token = str(pick("SUPERVISOR_TOKEN", "supervisor_token", ""))
@@ -116,8 +157,7 @@ def load_settings(
     return BridgeSettings(
         relay_url=relay_url,
         device_id=device_id,
-        device_token=device_token,
-        allowed_entities=_parse_entities(entities_raw),
+        device_name=device_name,
         ha_url=ha_url.rstrip("/"),
         supervisor_token=supervisor_token,
         ha_timeout_s=_positive_float(pick("HA_TIMEOUT_S", "ha_timeout_s", 10.0), "ha_timeout_s"),

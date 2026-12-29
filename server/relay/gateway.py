@@ -1,4 +1,4 @@
-"""Application-layer command authorization, idempotency and dispatch."""
+"""Application-layer command routing, idempotency and dispatch."""
 
 from __future__ import annotations
 
@@ -12,11 +12,16 @@ from .config import Settings
 from .errors import (
     ApiError,
     DeviceOfflineError,
-    EntityNotAllowedError,
     RequestTimeoutError,
 )
 from .hub import Hub
-from .protocol import STATE_GET_ACTION, validate_entity_id, validate_request_id
+from .protocol import (
+    STATE_GET_ACTION,
+    STATES_LIST_ACTION,
+    validate_action,
+    validate_entity_id,
+    validate_request_id,
+)
 from .store import Store, User
 
 logger = logging.getLogger("relay.gateway")
@@ -38,10 +43,8 @@ class CommandGateway:
         return len(self._cache)
 
     async def execute(self, *, user: User, device_id: str, body: Any) -> dict[str, Any]:
-        # Same response for "does not exist" and "no permission": do not leak
-        # which device ids exist to a user who cannot access them.
-        if not self._store.user_can_access(user.user_id, device_id):
-            raise ApiError(403, "forbidden", "当前用户无权访问该设备")
+        if not self._store.device_exists(device_id):
+            raise ApiError(404, "device_not_found", "设备不存在或尚未连接")
 
         parsed = self._parse_body(body)
         request_id = parsed["request_id"]
@@ -70,13 +73,6 @@ class CommandGateway:
                 headers={"Retry-After": "5"},
                 request_id=request_id,
             )
-        if entity_id not in session.allowed_entities:
-            raise ApiError(
-                422,
-                "entity_not_allowed",
-                "该实体不在设备的允许列表中",
-                request_id=request_id,
-            )
 
         self._inflight.add(key)
         try:
@@ -95,10 +91,6 @@ class CommandGateway:
                     headers={"Retry-After": "5"},
                     request_id=request_id,
                 ) from exc
-            except EntityNotAllowedError as exc:
-                raise ApiError(
-                    422, "entity_not_allowed", str(exc), request_id=request_id
-                ) from exc
             except RequestTimeoutError as exc:
                 raise ApiError(
                     504,
@@ -107,14 +99,14 @@ class CommandGateway:
                     request_id=request_id,
                 ) from exc
 
-            normalized = self._interpret_response(response, request_id)
+            normalized = self._interpret_response(response, request_id, action)
             result = {"request_id": request_id, "ok": True, "data": normalized}
             self._remember(key, result)
             return result
         finally:
             self._inflight.discard(key)
 
-    def _parse_body(self, body: Any) -> dict[str, str]:
+    def _parse_body(self, body: Any) -> dict[str, Any]:
         if not isinstance(body, Mapping):
             raise ApiError(400, "invalid_request", "请求体必须是 JSON 对象")
 
@@ -125,13 +117,18 @@ class CommandGateway:
             raise ApiError(422, "invalid_request_id", "request_id 必须是 8-64 位字母、数字、下划线或连字符") from exc
 
         action = body.get("action")
-        if not isinstance(action, str) or action not in self._settings.supported_actions:
+        try:
+            action = validate_action(action)
+        except ValueError as exc:
             raise ApiError(
                 422,
                 "unsupported_action",
-                "不支持该动作，仅允许开灯、关灯、开关通断和读取状态",
+                "不支持该动作，动作格式应为 <域>.<服务>，例如 light.turn_on",
                 request_id=request_id,
-            )
+            ) from exc
+
+        if action == STATES_LIST_ACTION:
+            return {"request_id": request_id, "action": action, "entity_id": None}
 
         entity_id = body.get("entity_id")
         try:
@@ -141,17 +138,11 @@ class CommandGateway:
                 422, "invalid_entity_id", "entity_id 格式不正确", request_id=request_id
             ) from exc
 
-        if action != STATE_GET_ACTION and action.split(".", 1)[0] != entity_id.split(".", 1)[0]:
-            raise ApiError(
-                422,
-                "action_entity_mismatch",
-                "动作与 entity_id 的域不匹配",
-                request_id=request_id,
-            )
         return {"request_id": request_id, "action": action, "entity_id": entity_id}
 
-    @staticmethod
-    def _interpret_response(response: Any, request_id: str) -> dict[str, Any]:
+    def _interpret_response(
+        self, response: Any, request_id: str, action: str
+    ) -> dict[str, Any]:
         """Validate the bridge response and return the public data object."""
 
         if not isinstance(response, Mapping) or not isinstance(response.get("ok"), bool):
@@ -184,6 +175,32 @@ class CommandGateway:
             raise ApiError(
                 502, "bridge_protocol_error", "设备桥接响应缺少 data", request_id=request_id
             )
+
+        if action == STATES_LIST_ACTION:
+            raw_entities = data.get("entities")
+            if not isinstance(raw_entities, list):
+                raise ApiError(
+                    502,
+                    "bridge_protocol_error",
+                    "设备桥接响应缺少 entities 列表",
+                    request_id=request_id,
+                )
+            if len(raw_entities) > self._settings.max_entities_per_response:
+                raise ApiError(
+                    502,
+                    "bridge_protocol_error",
+                    "设备返回的实体数量超过上限",
+                    request_id=request_id,
+                )
+            entities = [
+                self._normalize_state(item, request_id) for item in raw_entities
+            ]
+            return {"entities": entities, "count": len(entities)}
+
+        return self._normalize_state(data, request_id)
+
+    @staticmethod
+    def _normalize_state(data: Mapping[str, Any], request_id: str) -> dict[str, Any]:
         entity_id = data.get("entity_id")
         state = data.get("state")
         attributes = data.get("attributes", {})
@@ -202,7 +219,8 @@ class CommandGateway:
         try:
             # Round-trip the attributes through JSON so the REST layer can
             # always serialize exactly what the gateway promised to accept.
-            json.dumps(dict(attributes))
+            attributes_dict = dict(attributes)
+            json.dumps(attributes_dict)
         except (TypeError, ValueError) as exc:
             raise ApiError(
                 502,
@@ -214,7 +232,7 @@ class CommandGateway:
         return {
             "entity_id": entity_id,
             "state": state,
-            "attributes": dict(attributes),
+            "attributes": attributes_dict,
             "last_changed": optional_string("last_changed"),
             "last_updated": optional_string("last_updated"),
         }

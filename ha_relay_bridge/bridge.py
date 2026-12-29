@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -16,12 +17,11 @@ from .ha_client import HAClient, HAError
 
 logger = logging.getLogger("ha_relay_bridge")
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 STATE_GET_ACTION = "state.get"
-SERVICE_ACTIONS = frozenset(
-    {"light.turn_on", "light.turn_off", "switch.turn_on", "switch.turn_off"}
-)
-SUPPORTED_ACTIONS = SERVICE_ACTIONS | {STATE_GET_ACTION}
+STATES_LIST_ACTION = "states.list"
+SERVICE_ACTION_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
+ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
 
 
 class FatalBridgeError(Exception):
@@ -54,7 +54,6 @@ class RelayBridge:
         self.settings = settings
         self._ha = ha_client
         self._connect = connect_factory or websockets.connect
-        self._allowed = frozenset(settings.allowed_entities)
         self._hello_timeout_s = hello_timeout_s
 
     async def run_forever(self) -> None:
@@ -90,8 +89,7 @@ class RelayBridge:
             "type": "hello",
             "protocol": PROTOCOL_VERSION,
             "device_id": self.settings.device_id,
-            "device_token": self.settings.device_token,
-            "allowed_entities": sorted(self._allowed),
+            "name": self.settings.device_name,
         }
         await ws.send(json.dumps(hello, ensure_ascii=False, separators=(",", ":")))
 
@@ -113,7 +111,7 @@ class RelayBridge:
         if first.get("type") != "hello_ok":
             raise FatalBridgeError(f"unexpected handshake message: {first.get('type')!r}")
         if first.get("protocol") != PROTOCOL_VERSION:
-            raise FatalBridgeError("relay does not speak protocol version 1")
+            raise FatalBridgeError(f"relay does not speak protocol version {PROTOCOL_VERSION}")
         if first.get("device_id") != self.settings.device_id:
             raise FatalBridgeError("relay acknowledged a different device_id")
 
@@ -127,9 +125,9 @@ class RelayBridge:
         interval = float(interval_raw)
         progress["handshook"] = True
         logger.info(
-            "connected to relay device_id=%s allowed_entities=%d heartbeat=%.1fs",
+            "connected to relay device_id=%s name=%r heartbeat=%.1fs",
             self.settings.device_id,
-            len(self._allowed),
+            self.settings.device_name,
             interval,
         )
 
@@ -226,12 +224,16 @@ class RelayBridge:
             logger.info("relay disconnected before response could be sent")
 
     async def _execute(self, action: Any, entity_id: Any) -> dict[str, Any]:
-        if not isinstance(action, str) or action not in SUPPORTED_ACTIONS:
-            raise BridgeRequestError("action_not_allowed", "该动作不在允许列表中")
-        if not isinstance(entity_id, str) or entity_id not in self._allowed:
-            raise BridgeRequestError("entity_not_allowed", "该实体不在加载项的允许列表中")
-        if action != STATE_GET_ACTION and action.split(".", 1)[0] != entity_id.split(".", 1)[0]:
-            raise BridgeRequestError("action_entity_mismatch", "动作与实体的域不匹配")
+        if not isinstance(action, str):
+            raise BridgeRequestError("action_not_allowed", "动作格式不正确")
+        if action == STATES_LIST_ACTION:
+            return await self._ha.list_states()
+        if action != STATE_GET_ACTION and not SERVICE_ACTION_RE.fullmatch(action):
+            raise BridgeRequestError(
+                "action_not_allowed", "动作格式应为 <域>.<服务>，例如 light.turn_on"
+            )
+        if not isinstance(entity_id, str) or not ENTITY_ID_RE.fullmatch(entity_id):
+            raise BridgeRequestError("invalid_entity_id", "entity_id 格式不正确")
 
         if action == STATE_GET_ACTION:
             return await self._ha.get_state(entity_id)

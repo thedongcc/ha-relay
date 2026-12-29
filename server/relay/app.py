@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import hmac
 import json
 import logging
+import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,13 +21,13 @@ from .config import Settings
 from .errors import ApiError
 from .gateway import CommandGateway
 from .hub import DeviceSession, Hub
-from .protocol import (
-    PROTOCOL_VERSION,
-    validate_allowed_entities,
-)
+from .protocol import PROTOCOL_VERSION, validate_device_id
 from .store import Device, Store, User, utc_now_iso
 
 logger = logging.getLogger("relay.app")
+
+DEFAULT_DEVICE_NAME = "Home Assistant"
+MAX_DEVICE_NAME_LENGTH = 80
 
 
 @dataclass
@@ -82,50 +86,77 @@ async def _error_middleware(request: web.Request, handler: Any) -> web.StreamRes
         return _error_response(500, "internal_error", "服务器内部错误")
 
 
-def _bearer_token(request: web.Request, *, label: str = "用户令牌") -> str:
+# ------------------------------------------------------------------ sessions
+def _session_secret(settings: Settings) -> bytes:
+    material = f"{settings.username}\0{settings.password}\0ha-relay-session".encode("utf-8")
+    return hashlib.sha256(material).digest()
+
+
+def issue_session_token(settings: Settings) -> str:
+    payload = json.dumps(
+        {
+            "u": settings.username,
+            "exp": int(time.time() + settings.session_ttl_s),
+            "n": secrets.token_hex(8),
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    body = base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
+    signature = hmac.new(
+        _session_secret(settings), body.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    return f"{body}.{signature}"
+
+
+def verify_session_token(settings: Settings, token: str) -> bool:
+    parts = token.split(".")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return False
+    body, signature = parts
+    expected = hmac.new(
+        _session_secret(settings), body.encode("ascii", errors="ignore"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return False
+    try:
+        padded = body + "=" * (-len(body) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, UnicodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    expires = payload.get("exp")
+    return (
+        payload.get("u") == settings.username
+        and isinstance(expires, int)
+        and expires >= int(time.time())
+    )
+
+
+def _bearer_token(request: web.Request) -> str:
     header = request.headers.get("Authorization", "")
     parts = header.split(None, 1)
     if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
         raise ApiError(
             401,
             "missing_token",
-            f"缺少 Authorization: Bearer <{label}>",
+            "缺少登录令牌，请先登录",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return parts[1].strip()
 
 
 def _authenticated_user(request: web.Request) -> User:
-    state = _state(request)
-    user = state.store.authenticate_user(_bearer_token(request))
-    if user is None:
+    settings = _state(request).settings
+    token = _bearer_token(request)
+    if not verify_session_token(settings, token):
         raise ApiError(
             401,
             "invalid_token",
-            "用户令牌无效",
+            "登录已失效，请重新登录",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return user
-
-
-def _authenticated_admin(request: web.Request) -> None:
-    settings = _state(request).settings
-    if not settings.admin_token:
-        raise ApiError(
-            503,
-            "dashboard_disabled",
-            "未配置 RELAY_ADMIN_TOKEN，设备网页仪表盘未启用",
-        )
-    token = _bearer_token(request, label="管理员令牌")
-    if not hmac.compare_digest(
-        token.encode("utf-8"), settings.admin_token.encode("utf-8")
-    ):
-        raise ApiError(
-            401,
-            "invalid_admin_token",
-            "管理员令牌无效",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    return User(user_id=settings.username, display_name=settings.username)
 
 
 async def _read_json(request: web.Request) -> Any:
@@ -140,9 +171,38 @@ async def health(_: web.Request) -> web.Response:
     return web.json_response(
         {
             "ok": True,
-            "service": "ha-relay-demo",
+            "service": "ha-relay",
             "version": __version__,
             "protocol": PROTOCOL_VERSION,
+        }
+    )
+
+
+async def login(request: web.Request) -> web.Response:
+    settings = _state(request).settings
+    body = await _read_json(request)
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_request", "请求体必须是 JSON 对象")
+    username = body.get("username")
+    password = body.get("password")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise ApiError(422, "invalid_credentials", "请输入用户名和密码")
+    user_ok = hmac.compare_digest(
+        username.strip().encode("utf-8"), settings.username.encode("utf-8")
+    )
+    password_ok = hmac.compare_digest(
+        password.encode("utf-8"), settings.password.encode("utf-8")
+    )
+    if not (user_ok and password_ok):
+        raise ApiError(401, "invalid_credentials", "用户名或密码错误")
+    return web.json_response(
+        {
+            "ok": True,
+            "token": issue_session_token(settings),
+            "user": {
+                "user_id": settings.username,
+                "display_name": settings.username,
+            },
         }
     )
 
@@ -161,11 +221,6 @@ def _device_status(
         "last_seen_at": (
             session.last_seen_at if session is not None else device.last_seen_at
         ),
-        "allowed_entities": (
-            sorted(session.allowed_entities)
-            if session is not None
-            else sorted(device.allowed_entities)
-        ),
     }
 
 
@@ -174,16 +229,20 @@ async def list_devices(request: web.Request) -> web.Response:
     user = _authenticated_user(request)
     items = [
         _device_status(device, state.hub.get(device.device_id))
-        for device in state.store.list_devices_for_user(user.user_id)
+        for device in state.store.list_all_devices()
     ]
     return web.json_response(
-        {"user": {"user_id": user.user_id, "display_name": user.display_name}, "devices": items}
+        {
+            "ok": True,
+            "user": {"user_id": user.user_id, "display_name": user.display_name},
+            "devices": items,
+        }
     )
 
 
 async def admin_overview(request: web.Request) -> web.Response:
     state = _state(request)
-    _authenticated_admin(request)
+    _authenticated_user(request)
     devices = [
         _device_status(device, state.hub.get(device.device_id))
         for device in state.store.list_all_devices()
@@ -272,7 +331,7 @@ async def bridge_ws(request: web.Request) -> web.StreamResponse:
     settings = state.settings
     # Application-level JSON ping/pong is handled below; disable aiohttp's
     # transport-level heartbeat so only our explicit protocol keeps it alive.
-    ws = web.WebSocketResponse(heartbeat=None, compress=False)
+    ws = web.WebSocketResponse(heartbeat=None, compress=False, max_msg_size=8 * 1024 * 1024)
     await ws.prepare(request)
 
     hello = await _receive_dict(ws, settings.hello_timeout_s)
@@ -280,34 +339,28 @@ async def bridge_ws(request: web.Request) -> web.StreamResponse:
         await _reject_bridge(ws, "invalid_hello", "首条消息必须是 hello 对象", 4400)
         return ws
     if hello.get("protocol") != PROTOCOL_VERSION:
-        await _reject_bridge(ws, "unsupported_protocol", "仅支持协议版本 1", 4400)
-        return ws
-
-    device_id = hello.get("device_id")
-    device_token = hello.get("device_token")
-    if not isinstance(device_id, str) or not isinstance(device_token, str) or not device_id:
-        await _reject_bridge(ws, "invalid_hello", "hello 缺少 device_id 或 device_token", 4400)
-        return ws
-
-    device = state.store.authenticate_device(device_id, device_token)
-    if device is None:
-        logger.warning("bridge authentication failed device_id=%r", device_id[:80])
-        await _reject_bridge(ws, "unauthorized", "设备身份验证失败", 4401)
+        await _reject_bridge(ws, "unsupported_protocol", f"仅支持协议版本 {PROTOCOL_VERSION}", 4400)
         return ws
 
     try:
-        allowed = validate_allowed_entities(
-            hello.get("allowed_entities"), max_count=settings.max_entities_per_device
-        )
-    except ValueError as exc:
-        await _reject_bridge(ws, "invalid_entities", str(exc), 4400)
+        device_id = validate_device_id(hello.get("device_id"))
+    except ValueError:
+        await _reject_bridge(ws, "invalid_hello", "hello 缺少合法的 device_id", 4400)
         return ws
 
+    raw_name = hello.get("name")
+    name = (
+        raw_name.strip()[:MAX_DEVICE_NAME_LENGTH]
+        if isinstance(raw_name, str) and raw_name.strip()
+        else DEFAULT_DEVICE_NAME
+    )
+
     now = utc_now_iso()
+    state.store.upsert_device(device_id, name, now)
+    state.store.mark_device_seen(device_id, now)
     session = DeviceSession(
-        device_id=device.device_id,
+        device_id=device_id,
         ws=ws,
-        allowed_entities=frozenset(allowed),
         connected_at=now,
         last_seen_at=now,
     )
@@ -318,7 +371,7 @@ async def bridge_ws(request: web.Request) -> web.StreamResponse:
             {
                 "type": "hello_ok",
                 "protocol": PROTOCOL_VERSION,
-                "device_id": device.device_id,
+                "device_id": device_id,
                 "heartbeat_interval_s": settings.heartbeat_interval_s,
                 "request_timeout_s": settings.request_timeout_s,
             }
@@ -327,11 +380,10 @@ async def bridge_ws(request: web.Request) -> web.StreamResponse:
         return ws
 
     old = await state.hub.register(session)
-    state.store.mark_device_connected(device.device_id, allowed, now)
     logger.info(
-        "bridge connected device_id=%s entities=%d replaced_old=%s",
-        device.device_id,
-        len(allowed),
+        "bridge connected device_id=%s name=%r replaced_old=%s",
+        device_id,
+        name,
         old is not None,
     )
 
@@ -340,18 +392,18 @@ async def bridge_ws(request: web.Request) -> web.StreamResponse:
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.exception("bridge loop failed device_id=%s", device.device_id)
+        logger.exception("bridge loop failed device_id=%s", device_id)
     finally:
         was_current = await state.hub.unregister(session)
         if was_current:
-            state.store.mark_device_seen(device.device_id, utc_now_iso())
+            state.store.mark_device_seen(device_id, utc_now_iso())
         if not ws.closed:
             try:
                 await ws.close()
             except (ConnectionError, RuntimeError):
                 pass
         logger.info(
-            "bridge disconnected device_id=%s current=%s", device.device_id, was_current
+            "bridge disconnected device_id=%s current=%s", device_id, was_current
         )
     return ws
 
@@ -417,25 +469,6 @@ async def _on_cleanup(app: web.Application) -> None:
 
 def create_app(settings: Settings) -> web.Application:
     store = Store(settings.database_path)
-    try:
-        if settings.bootstrap_file:
-            path = Path(settings.bootstrap_file)
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise ValueError(f"无法读取 bootstrap 文件 {path}: {exc}") from exc
-            seeded = store.seed_if_empty(payload)
-            if seeded:
-                logger.info(
-                    "demo database seeded from bootstrap file (%d devices)",
-                    len(payload.get("devices", [])) if isinstance(payload, dict) else 0,
-                )
-            else:
-                logger.info("bootstrap skipped: database already contains users or devices")
-    except Exception:
-        store.close()
-        raise
-
     hub = Hub()
     gateway = CommandGateway(hub, store, settings)
     app = web.Application(client_max_size=16 * 1024, middlewares=[_error_middleware])
@@ -443,7 +476,8 @@ def create_app(settings: Settings) -> web.Application:
     app.router.add_get("/healthz", health)
     app.router.add_get("/", dashboard_page)
     app.router.add_get("/dashboard", dashboard_page)
-    app.router.add_get("/api/v1/admin/overview", admin_overview)
+    app.router.add_post("/api/v1/login", login)
+    app.router.add_get("/api/v1/overview", admin_overview)
     app.router.add_get("/api/v1/devices", list_devices)
     app.router.add_post("/api/v1/devices/{device_id}/commands", create_command)
     app.router.add_get("/ws/bridge", bridge_ws)

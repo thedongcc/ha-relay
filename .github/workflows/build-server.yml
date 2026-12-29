@@ -81,9 +81,8 @@ jobs:
           IMAGE="ghcr.io/thedongcc/ha-relay:$VERSION"
           docker run -d --name ha-relay-smoke \
             -p 127.0.0.1:18080:8080 \
-            -e RELAY_ADMIN_TOKEN=smoke-dashboard-token \
-            -e RELAY_BOOTSTRAP_FILE=/bootstrap.json \
-            -v "$PWD/server/demo/bootstrap.json:/bootstrap.json:ro" \
+            -e RELAY_USERNAME=smoke \
+            -e RELAY_PASSWORD=smoke-password \
             "$IMAGE"
           cleanup() { docker rm -f ha-relay-smoke >/dev/null 2>&1 || true; }
           trap cleanup EXIT
@@ -102,14 +101,23 @@ jobs:
               health = json.load(handle)
           assert health['ok'] is True, health
           assert health['version'] == os.environ['VERSION'], health
+          login_request = urllib.request.Request(
+              'http://127.0.0.1:18080/api/v1/login',
+              data=json.dumps({'username': 'smoke', 'password': 'smoke-password'}).encode(),
+              headers={'Content-Type': 'application/json'},
+              method='POST',
+          )
+          with urllib.request.urlopen(login_request, timeout=5) as response:
+              login = json.load(response)
+          assert login['ok'] is True and login['token'], login
           request = urllib.request.Request(
-              'http://127.0.0.1:18080/api/v1/admin/overview',
-              headers={'Authorization': 'Bearer smoke-dashboard-token'},
+              'http://127.0.0.1:18080/api/v1/overview',
+              headers={'Authorization': 'Bearer ' + login['token']},
           )
           with urllib.request.urlopen(request, timeout=5) as response:
               overview = json.load(response)
-          assert overview['summary']['total_devices'] == 2, overview
+          assert overview['summary']['total_devices'] == 0, overview
           print('Container health OK:', health)
-          print('Dashboard overview OK:', overview['summary'])
+          print('Login and overview OK:', overview['summary'])
           PY
           docker logs ha-relay-smoke

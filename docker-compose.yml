@@ -8,25 +8,19 @@ services:
       RELAY_HOST: 0.0.0.0
       RELAY_PORT: 8080
       RELAY_DB_PATH: /data/relay.db
-      # The local demo bootstrap only seeds a brand-new database. Replace its
-      # demo users, device tokens and entity allowlists before any real use.
-      RELAY_BOOTSTRAP_FILE: ${RELAY_BOOTSTRAP_FILE-/bootstrap.json}
+      # App 与网页监控台共用的登录账号（默认 admin / admin123）。
+      RELAY_USERNAME: ${RELAY_USERNAME:-admin}
+      RELAY_PASSWORD: ${RELAY_PASSWORD:-admin123}
       RELAY_REQUEST_TIMEOUT_S: ${RELAY_REQUEST_TIMEOUT_S:-15}
       RELAY_HEARTBEAT_INTERVAL_S: ${RELAY_HEARTBEAT_INTERVAL_S:-20}
       RELAY_HEARTBEAT_TIMEOUT_S: ${RELAY_HEARTBEAT_TIMEOUT_S:-60}
       RELAY_IDEMPOTENCY_TTL_S: ${RELAY_IDEMPOTENCY_TTL_S:-60}
       RELAY_LOG_LEVEL: ${RELAY_LOG_LEVEL:-INFO}
-      # Enables the browser dashboard at https://<your-domain>/. When empty,
-      # the dashboard page loads but its device API is disabled.
-      RELAY_ADMIN_TOKEN: ${RELAY_ADMIN_TOKEN:-}
     volumes:
       - relay_data:/data
-      # The production default is declared in .env.example. The fallback keeps
-      # a plain `docker compose up` usable as a local demo.
-      - ${RELAY_BOOTSTRAP_HOST_FILE:-./server/demo/bootstrap.json}:/bootstrap.json:ro
     ports:
-      # Local/demo only. Public traffic should go through Caddy on 443.
-      - "127.0.0.1:${RELAY_BIND_PORT:-8080}:8080"
+      # 直接通过 HTTP 暴露给手机和浏览器访问：http://服务器IP:端口
+      - "${RELAY_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read()"]
       interval: 30s
@@ -34,25 +28,5 @@ services:
       retries: 3
       start_period: 5s
 
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["tls"]
-    restart: unless-stopped
-    depends_on:
-      relay:
-        condition: service_healthy
-    environment:
-      RELAY_DOMAIN: ${RELAY_DOMAIN:-relay.example.com}
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-
 volumes:
   relay_data:
-  caddy_data:
-  caddy_config:

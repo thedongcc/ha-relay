@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if [[ ! -f .env ]]; then
-  echo "缺少 .env。请先运行 bash scripts/setup-server.sh 或按 README 第 4 节配置。" >&2
+  echo "缺少 .env。请先运行 bash scripts/setup-server.sh。" >&2
   exit 1
 fi
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
@@ -65,7 +65,7 @@ rollback() {
 }
 
 # Compose may return non-zero directly from `up` when relay is unhealthy (for
-# example because a newly generated bootstrap file is malformed). Do not let
+# example because the generated .env is malformed). Do not let
 # `set -e` skip logging and rollback in that case.
 if ! docker compose up -d --remove-orphans; then
   show_failure
@@ -92,7 +92,7 @@ if [[ "$healthy" == "1" ]]; then
   docker compose ps
   docker compose exec -T relay python -c \
     "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read().decode())"
-  echo "更新完成。网页监控台和 App 均通过你的 HTTPS 域名访问。"
+  echo "更新完成。App 和网页监控台通过 http://服务器IP:端口 访问（端口见 .env 的 RELAY_PORT）。"
   exit 0
 fi
 

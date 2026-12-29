@@ -26,36 +26,41 @@ class RelayApiClient {
 
   RelayApiClient({
     required String baseUrl,
-    required String token,
+    String token = '',
     http.Client? client,
     Duration timeout = defaultTimeout,
   }) : baseUrl = normalizeBaseUrl(baseUrl),
        token = token.trim(),
        _client = client ?? http.Client(),
        _ownsClient = client == null,
-       _timeout = timeout {
-    if (this.token.isEmpty) {
-      throw ArgumentError.value(token, 'token', 'must not be empty');
-    }
-  }
+       _timeout = timeout;
 
   final String baseUrl;
-  final String token;
+
+  /// Session token obtained from [login]. Empty until the user logs in.
+  String token;
   final http.Client _client;
   final bool _ownsClient;
   final Duration _timeout;
 
+  /// Accepts a bare server address (`192.168.1.10:8080`, `relay.example.com`)
+  /// or a full `http(s)://` URL. A bare address defaults to plain `http://`.
   static String normalizeBaseUrl(String input) {
     var value = input.trim();
     if (value.isEmpty) {
       throw const FormatException('服务器地址不能为空');
+    }
+    if (!value.contains('://')) {
+      value = 'http://$value';
     }
     final uri = Uri.tryParse(value);
     if (uri == null ||
         !uri.hasScheme ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty) {
-      throw const FormatException('服务器地址必须是 http:// 或 https:// 开头的完整地址');
+      throw const FormatException(
+        '服务器地址格式不正确，例如 192.168.1.10:8080 或 http://example.com',
+      );
     }
     if (uri.hasQuery || uri.hasFragment) {
       throw const FormatException('服务器地址不能带查询参数或片段');
@@ -63,16 +68,63 @@ class RelayApiClient {
     while (value.endsWith('/')) {
       value = value.substring(0, value.length - 1);
     }
+    const bridgePath = '/ws/bridge';
+    if (value.endsWith(bridgePath)) {
+      value = value.substring(0, value.length - bridgePath.length);
+    }
     return value;
   }
 
   Uri _uri(String path) => Uri.parse('$baseUrl$path');
 
   Map<String, String> get _headers => {
-    'Authorization': 'Bearer $token',
+    if (token.isNotEmpty) 'Authorization': 'Bearer $token',
     'Accept': 'application/json',
     'Content-Type': 'application/json',
   };
+
+  /// Logs in with the server account and stores the returned session token.
+  Future<RelayUser> login({
+    required String username,
+    required String password,
+  }) async {
+    final response = await _send(
+      () => _client.post(
+        _uri('/api/v1/login'),
+        headers: const {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'username': username.trim(), 'password': password}),
+      ),
+    );
+    final root = _tryDecodeObject(response.body);
+    if (response.statusCode != 200 || root == null || root['ok'] != true) {
+      throw _exceptionFrom(response, root);
+    }
+    final sessionToken = root['token'];
+    final rawUser = root['user'];
+    if (sessionToken is! String ||
+        sessionToken.isEmpty ||
+        rawUser is! Map<String, dynamic>) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确',
+        statusCode: response.statusCode,
+      );
+    }
+    try {
+      final user = RelayUser.fromJson(rawUser);
+      token = sessionToken;
+      return user;
+    } on FormatException catch (error) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确：${error.message}',
+        statusCode: response.statusCode,
+      );
+    }
+  }
 
   Future<DeviceListing> listDevices() async {
     final response = await _send(
@@ -89,6 +141,55 @@ class RelayApiClient {
         code: 'invalid_response',
         message: '服务器响应格式不正确：${error.message}',
         statusCode: response.statusCode,
+      );
+    }
+  }
+
+  /// Reads every entity and its current state from one Home Assistant device.
+  Future<List<EntityState>> listEntities(String deviceId) async {
+    final id = generateRequestId();
+    final response = await _send(
+      () => _client.post(
+        _uri('/api/v1/devices/${Uri.encodeComponent(deviceId)}/commands'),
+        headers: _headers,
+        body: jsonEncode({'request_id': id, 'action': 'states.list'}),
+      ),
+    );
+    final root = _tryDecodeObject(response.body);
+    if (response.statusCode != 200 || root == null || root['ok'] != true) {
+      throw _exceptionFrom(response, root, requestId: id);
+    }
+    final data = root['data'];
+    if (root['request_id'] != id || data is! Map<String, dynamic>) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确',
+        statusCode: response.statusCode,
+        requestId: id,
+      );
+    }
+    final rawEntities = data['entities'];
+    if (rawEntities is! List) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确：缺少实体列表',
+        statusCode: response.statusCode,
+        requestId: id,
+      );
+    }
+    try {
+      return rawEntities.map((item) {
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('invalid entity entry');
+        }
+        return EntityState.fromJson(item);
+      }).toList(growable: false);
+    } on FormatException catch (error) {
+      throw RelayApiException(
+        code: 'invalid_response',
+        message: '服务器响应格式不正确：${error.message}',
+        statusCode: response.statusCode,
+        requestId: id,
       );
     }
   }

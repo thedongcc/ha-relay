@@ -10,6 +10,25 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
 
+MAX_ENTITIES = 2_000
+# Keep the full state list small enough to cross the WebSocket comfortably.
+_KEEP_ATTRIBUTES = frozenset(
+    {
+        "friendly_name",
+        "unit_of_measurement",
+        "device_class",
+        "icon",
+        "brightness",
+        "rgb_color",
+        "color_temp_kelvin",
+        "current_position",
+        "percentage",
+        "temperature",
+        "hvac_action",
+        "media_title",
+    }
+)
+
 
 class HAError(Exception):
     def __init__(self, code: str, message: str) -> None:
@@ -42,6 +61,16 @@ def normalize_state(payload: object) -> dict[str, Any]:
     }
 
 
+def _compact_state(item: object) -> dict[str, Any]:
+    state = normalize_state(item)
+    state["attributes"] = {
+        key: value
+        for key, value in state["attributes"].items()
+        if key in _KEEP_ATTRIBUTES
+    }
+    return state
+
+
 class HAClient:
     """Calls Supervisor-injected Home Assistant API endpoints over HTTP.
 
@@ -59,6 +88,15 @@ class HAClient:
     async def get_state(self, entity_id: str) -> dict[str, Any]:
         payload = await self._request("GET", f"/states/{quote(entity_id, safe='')}")
         return normalize_state(payload)
+
+    async def list_states(self) -> dict[str, Any]:
+        payload = await self._request("GET", "/states")
+        if not isinstance(payload, list):
+            raise HAError("ha_invalid_response", "Home Assistant 返回的状态列表格式不正确")
+        if len(payload) > MAX_ENTITIES:
+            raise HAError("too_many_entities", f"Home Assistant 实体数量超过 {MAX_ENTITIES} 个上限")
+        entities = [_compact_state(item) for item in payload]
+        return {"entities": entities, "count": len(entities)}
 
     async def call_service(self, action: str, entity_id: str) -> None:
         domain, service = action.split(".", 1)
@@ -95,6 +133,8 @@ class HAClient:
                 raise HAError("entity_not_found", "Home Assistant 中找不到该实体或服务") from exc
             if exc.code in (401, 403):
                 raise HAError("ha_unauthorized", "本加载项无权调用 Home Assistant API") from exc
+            if exc.code == 400:
+                raise HAError("ha_bad_request", "Home Assistant API 拒绝了该请求")
             raise HAError("ha_http_error", f"Home Assistant API 返回 HTTP {exc.code}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise HAError("ha_unreachable", "无法连接本机 Home Assistant API") from exc

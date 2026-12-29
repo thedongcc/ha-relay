@@ -13,15 +13,35 @@ from aiohttp.test_utils import TestServer
 from relay.app import create_app
 from relay.config import Settings
 
-DEMO_USER_TOKEN = "demo-user-token-2026"
-OTHER_USER_TOKEN = "other-user-token-2026"
+DEFAULT_USERNAME = "admin"
+DEFAULT_PASSWORD = "admin123"
 DEVICE_1 = "ha_demo_001"
 DEVICE_2 = "ha_demo_002"
-DEVICE_TOKENS = {DEVICE_1: "demo-device-token-001", DEVICE_2: "demo-device-token-002"}
-DEFAULT_ENTITIES = {
-    DEVICE_1: ["light.demo_kitchen", "switch.demo_plug", "sensor.demo_temperature"],
-    DEVICE_2: ["light.demo_study", "switch.demo_study_fan"],
-}
+DEFAULT_LIST_ENTITIES = [
+    {
+        "entity_id": "light.demo_kitchen",
+        "state": "off",
+        "attributes": {"friendly_name": "厨房灯"},
+        "last_changed": "2026-01-01T00:00:00Z",
+        "last_updated": "2026-01-01T00:00:00Z",
+    },
+    {
+        "entity_id": "switch.demo_plug",
+        "state": "off",
+        "attributes": {"friendly_name": "插座"},
+        "last_changed": "2026-01-01T00:00:00Z",
+        "last_updated": "2026-01-01T00:00:00Z",
+    },
+    {
+        "entity_id": "sensor.demo_temperature",
+        "state": "23.5",
+        "attributes": {"unit_of_measurement": "°C", "friendly_name": "演示温度"},
+        "last_changed": "2026-01-01T00:00:00Z",
+        "last_updated": "2026-01-01T00:00:00Z",
+    },
+]
+
+_DEFAULT_TOKEN = object()
 
 
 def state_data(
@@ -39,9 +59,11 @@ def state_data(
 def default_response_data(request: dict[str, Any]) -> dict[str, Any]:
     action = request.get("action")
     entity_id = request.get("entity_id", "")
-    if action in ("light.turn_on", "switch.turn_on"):
+    if action == "states.list":
+        return {"entities": [dict(item) for item in DEFAULT_LIST_ENTITIES], "count": 3}
+    if action in ("light.turn_on", "switch.turn_on", "fan.turn_on", "homeassistant.turn_on"):
         return state_data(entity_id, "on", {"friendly_name": "演示设备"})
-    if action in ("light.turn_off", "switch.turn_off"):
+    if action in ("light.turn_off", "switch.turn_off", "fan.turn_off", "homeassistant.turn_off"):
         return state_data(entity_id, "off", {"friendly_name": "演示设备"})
     if entity_id.startswith("sensor."):
         return state_data(
@@ -145,17 +167,17 @@ class RelayTestCase:
     ws_url: str
     app: Any
     _bridges: list[FakeBridge]
+    token: str
 
     async def start_relay(self, **overrides: Any) -> None:
         import os
         import tempfile
-        from pathlib import Path
 
         self._tmp = tempfile.TemporaryDirectory(prefix="relay-test-")
-        bootstrap = str(Path(__file__).resolve().parents[1] / "demo" / "bootstrap.json")
         options: dict[str, Any] = dict(
             database_path=os.path.join(self._tmp.name, "relay.db"),
-            bootstrap_file=bootstrap,
+            username=DEFAULT_USERNAME,
+            password=DEFAULT_PASSWORD,
             host="127.0.0.1",
             port=8080,
             request_timeout_s=0.45,
@@ -174,6 +196,7 @@ class RelayTestCase:
         self.ws_url = self.base_url.replace("http://", "ws://")
         self.session = ClientSession()
         self._bridges = []
+        self.token = await self.login()
 
     async def stop_relay(self) -> None:
         for bridge in getattr(self, "_bridges", []):
@@ -185,16 +208,32 @@ class RelayTestCase:
         if getattr(self, "_tmp", None) is not None:
             self._tmp.cleanup()
 
+    async def login(
+        self,
+        *,
+        username: str = DEFAULT_USERNAME,
+        password: str = DEFAULT_PASSWORD,
+    ) -> str:
+        async with self.session.post(
+            self.base_url + "/api/v1/login",
+            json={"username": username, "password": password},
+        ) as response:
+            data = await response.json()
+            assert response.status == 200, (response.status, data)
+            return data["token"]
+
     async def http(
         self,
         method: str,
         path: str,
         *,
-        token: str | None = DEMO_USER_TOKEN,
+        token: Any = _DEFAULT_TOKEN,
         json_body: Any = None,
     ) -> tuple[int, Any, Any]:
         headers = {}
-        if token is not None:
+        if token is _DEFAULT_TOKEN:
+            headers["Authorization"] = f"Bearer {self.token}"
+        elif token is not None:
             headers["Authorization"] = f"Bearer {token}"
         async with self.session.request(
             method, self.base_url + path, headers=headers, json=json_body
@@ -207,20 +246,22 @@ class RelayTestCase:
         method: str,
         path: str,
         *,
-        token: str | None = DEMO_USER_TOKEN,
+        token: Any = _DEFAULT_TOKEN,
         data: Any = None,
         headers: dict[str, str] | None = None,
     ) -> tuple[int, Any]:
         request_headers = dict(headers or {})
-        if token is not None:
+        if token is _DEFAULT_TOKEN:
+            request_headers.setdefault("Authorization", f"Bearer {self.token}")
+        elif token is not None:
             request_headers.setdefault("Authorization", f"Bearer {token}")
         async with self.session.request(
             method, self.base_url + path, headers=request_headers, data=data
         ) as response:
             return response.status, await response.json()
 
-    async def list_devices(self, token: str = DEMO_USER_TOKEN) -> dict[str, Any]:
-        status, data, _ = await self.http("GET", "/api/v1/devices", token=token)
+    async def list_devices(self) -> dict[str, Any]:
+        status, data, _ = await self.http("GET", "/api/v1/devices")
         assert status == 200, (status, data)
         return data
 
@@ -245,7 +286,14 @@ class RelayTestCase:
 
         async def check() -> bool:
             nonlocal result
-            result = await self.device_info(device_id)
+            data = await self.list_devices()
+            item = next(
+                (entry for entry in data["devices"] if entry["device_id"] == device_id),
+                None,
+            )
+            if item is None:
+                return False
+            result = item
             return result["online"] is online
 
         await self.wait_until(check)
@@ -254,36 +302,35 @@ class RelayTestCase:
     async def hello_raw(
         self,
         *,
-        device_id: str = DEVICE_1,
-        token: str | None = None,
-        allowed: list[str] | None = None,
-        protocol: int = 1,
+        device_id: Any = DEVICE_1,
+        name: Any = "测试 Home Assistant",
+        protocol: Any = 2,
+        extra: dict[str, Any] | None = None,
     ) -> Any:
         ws = await self.session.ws_connect(self.ws_url + "/ws/bridge")
-        await ws.send_json(
-            {
-                "type": "hello",
-                "protocol": protocol,
-                "device_id": device_id,
-                "device_token": DEVICE_TOKENS[device_id] if token is None else token,
-                "allowed_entities": DEFAULT_ENTITIES[device_id] if allowed is None else allowed,
-            }
-        )
+        hello: dict[str, Any] = {
+            "type": "hello",
+            "protocol": protocol,
+            "device_id": device_id,
+            "name": name,
+        }
+        if extra:
+            hello.update(extra)
+        await ws.send_json(hello)
         return ws
 
     async def connect_bridge(
         self,
         *,
         device_id: str = DEVICE_1,
-        allowed: list[str] | None = None,
-        token: str | None = None,
+        name: str = "测试 Home Assistant",
     ) -> FakeBridge:
-        ws = await self.hello_raw(device_id=device_id, token=token, allowed=allowed)
+        ws = await self.hello_raw(device_id=device_id, name=name)
         message = await ws.receive(timeout=1.5)
         assert message.type == WSMsgType.TEXT, message
         ack = json.loads(message.data)
         assert ack.get("type") == "hello_ok", ack
-        assert ack.get("protocol") == 1, ack
+        assert ack.get("protocol") == 2, ack
         assert ack.get("device_id") == device_id, ack
         bridge = FakeBridge(ws)
         self._bridges.append(bridge)

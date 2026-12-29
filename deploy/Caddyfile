@@ -1,7 +1,0 @@
-{$RELAY_DOMAIN:relay.example.com} {
-	encode zstd gzip
-
-	# Caddy's reverse_proxy forwards both REST and the /ws/bridge WebSocket,
-	# and provisions/renews the public TLS certificate automatically.
-	reverse_proxy relay:8080
-}

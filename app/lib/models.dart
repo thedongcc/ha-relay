@@ -59,7 +59,6 @@ class RelayDevice {
     required this.deviceId,
     required this.name,
     required this.online,
-    required this.allowedEntities,
     this.lastSeenAt,
   });
 
@@ -67,13 +66,8 @@ class RelayDevice {
   final String name;
   final bool online;
   final String? lastSeenAt;
-  final List<String> allowedEntities;
 
   factory RelayDevice.fromJson(Map<String, dynamic> json) {
-    final rawEntities = json['allowed_entities'];
-    if (rawEntities is! List || rawEntities.any((item) => item is! String)) {
-      throw const FormatException('missing or invalid "allowed_entities"');
-    }
     final online = json['online'];
     if (online is! bool) {
       throw const FormatException('missing or invalid "online"');
@@ -87,7 +81,6 @@ class RelayDevice {
       name: _requireString(json, 'name'),
       online: online,
       lastSeenAt: lastSeen as String?,
-      allowedEntities: rawEntities.cast<String>().toList(growable: false),
     );
   }
 
@@ -95,14 +88,12 @@ class RelayDevice {
     String? name,
     bool? online,
     String? lastSeenAt,
-    List<String>? allowedEntities,
   }) {
     return RelayDevice(
       deviceId: deviceId,
       name: name ?? this.name,
       online: online ?? this.online,
       lastSeenAt: lastSeenAt ?? this.lastSeenAt,
-      allowedEntities: allowedEntities ?? this.allowedEntities,
     );
   }
 }

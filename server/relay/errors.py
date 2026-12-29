@@ -33,7 +33,3 @@ class DeviceOfflineError(Exception):
 
 class RequestTimeoutError(Exception):
     """The bridge did not answer before the command deadline."""
-
-
-class EntityNotAllowedError(Exception):
-    """The entity is not in the connected bridge's allowlist."""

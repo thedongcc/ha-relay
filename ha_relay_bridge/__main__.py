@@ -22,6 +22,12 @@ def main() -> None:
         logger.error("invalid bridge configuration: %s", exc)
         raise SystemExit(2) from exc
 
+    logger.info(
+        "starting bridge device_id=%s name=%r relay_url=%s",
+        settings.device_id,
+        settings.device_name,
+        settings.relay_url,
+    )
     ha_client = HAClient(
         settings.ha_url, settings.supervisor_token, timeout_s=settings.ha_timeout_s
     )

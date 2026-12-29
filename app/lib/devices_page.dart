@@ -5,6 +5,14 @@ import 'package:flutter/material.dart';
 import 'models.dart';
 import 'relay_api.dart';
 
+/// Entity domains that expose simple turn_on / turn_off services in the UI.
+const Set<String> kToggleDomains = {
+  'light',
+  'switch',
+  'fan',
+  'input_boolean',
+};
+
 class DevicesPage extends StatefulWidget {
   const DevicesPage({
     super.key,
@@ -44,6 +52,8 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   late RelayUser _user;
   late List<RelayDevice> _devices;
   final Map<String, EntityState> _states = {};
+  final Map<String, List<String>> _entityIds = {};
+  final Set<String> _loadedDevices = {};
   final Set<String> _busyEntities = {};
   final Set<String> _loadingEntities = {};
   Timer? _autoRefreshTimer;
@@ -189,17 +199,28 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   }
 
   Future<void> _loadAllStates({bool silent = false}) async {
-    final tasks = <Future<void>>[];
     for (final device in _devices) {
-      if (device.online) {
-        for (final entityId in device.allowedEntities.toSet()) {
-          tasks.add(
-            _loadState(device.deviceId, entityId, quiet: silent),
-          );
+      if (!device.online) {
+        continue;
+      }
+      try {
+        final entities = await _api.listEntities(device.deviceId);
+        if (!mounted) {
+          return;
         }
+        setState(() {
+          _loadedDevices.add(device.deviceId);
+          _entityIds[device.deviceId] = entities
+              .map((entity) => entity.entityId)
+              .toList(growable: false);
+          for (final entity in entities) {
+            _states[_stateKey(device.deviceId, entity.entityId)] = entity;
+          }
+        });
+      } catch (error) {
+        _handleFailure(error, deviceId: device.deviceId, quiet: silent);
       }
     }
-    await Future.wait(tasks);
   }
 
   Future<void> _loadState(
@@ -238,7 +259,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
 
   Future<void> _toggle(RelayDevice device, String entityId, bool turnOn) async {
     final domain = entityId.split('.').first;
-    if (domain != 'light' && domain != 'switch') {
+    if (!kToggleDomains.contains(domain)) {
       return;
     }
     final action = '$domain.${turnOn ? 'turn_on' : 'turn_off'}';
@@ -312,8 +333,8 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
 
   void _handleFailure(
     Object error, {
-    required String deviceId,
-    required String entityId,
+    String? deviceId,
+    String? entityId,
     String? action,
     String? requestId,
     bool quiet = false,
@@ -330,10 +351,12 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
     final canRetry =
         error is RelayApiException &&
         error.isRetryable &&
+        deviceId != null &&
+        entityId != null &&
         action != null &&
         requestId != null;
     setState(() {
-      if (code == 'device_offline') {
+      if (code == 'device_offline' && deviceId != null) {
         _devices = [
           for (final device in _devices)
             if (device.deviceId == deviceId)
@@ -481,7 +504,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 8),
           Text(
-            '请先在服务器配置中为该用户添加设备权限，并确认 HAOS 加载项已连接；然后下拉刷新。',
+            '请确认 HAOS 中的 HA Relay Bridge 加载项已填写本服务器地址并启动；加载项连接后会自动出现在这里，然后下拉刷新。',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
               color: const Color(0xFF64748B),
@@ -518,13 +541,13 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
     );
   }
 
-  /// First online device with an allowed light, used by the one-tap example.
+  /// First online device with a light entity, used by the one-tap example.
   ({RelayDevice device, String entityId})? get _quickDemoLight {
     for (final device in _devices) {
       if (!device.online) {
         continue;
       }
-      for (final entityId in device.allowedEntities) {
+      for (final entityId in _entityIds[device.deviceId] ?? const <String>[]) {
         if (entityId.startsWith('light.')) {
           return (device: device, entityId: entityId);
         }
@@ -868,7 +891,8 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
   }
 
   Widget _buildDeviceCard(RelayDevice device) {
-    final entities = device.allowedEntities.toSet().toList(growable: false);
+    final entities = _entityIds[device.deviceId] ?? const <String>[];
+    final loaded = _loadedDevices.contains(device.deviceId);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: Theme(
@@ -911,7 +935,7 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               device.online
-                  ? '${device.deviceId} · ${entities.length} 个可用实体'
+                  ? '${device.deviceId} · ${entities.length} 个实体'
                   : '${device.deviceId} · 设备离线，等待加载项重连',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -953,11 +977,18 @@ class _DevicesPageState extends State<DevicesPage> with WidgetsBindingObserver {
                 ),
               ),
             if (entities.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
                 child: Text(
-                  '该设备未配置允许访问的实体',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+                  !device.online
+                      ? '设备离线，暂无实体信息'
+                      : !loaded
+                      ? '正在读取实体…'
+                      : '未读取到实体',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF64748B),
+                  ),
                 ),
               )
             else
@@ -1043,7 +1074,7 @@ class EntityTile extends StatelessWidget {
 
   String get _domain => entityId.split('.').first;
 
-  bool get _controllable => _domain == 'light' || _domain == 'switch';
+  bool get _controllable => kToggleDomains.contains(_domain);
 
   IconData get _icon {
     switch (_domain) {
@@ -1051,9 +1082,21 @@ class EntityTile extends StatelessWidget {
         return Icons.lightbulb_outline_rounded;
       case 'switch':
         return Icons.toggle_on_outlined;
+      case 'fan':
+        return Icons.air_rounded;
+      case 'input_boolean':
+        return Icons.check_box_outlined;
       case 'sensor':
       case 'binary_sensor':
         return Icons.sensors_rounded;
+      case 'climate':
+        return Icons.thermostat_rounded;
+      case 'cover':
+        return Icons.curtains_outlined;
+      case 'lock':
+        return Icons.lock_outline_rounded;
+      case 'camera':
+        return Icons.videocam_outlined;
       default:
         return Icons.devices_other_rounded;
     }

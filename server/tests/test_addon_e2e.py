@@ -10,10 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from support import (
-    DEFAULT_ENTITIES,
-    DEMO_USER_TOKEN,
     DEVICE_1,
-    DEVICE_TOKENS,
     RelayTestCase,
 )
 
@@ -22,7 +19,7 @@ if str(ADDON_ROOT) not in sys.path:
     sys.path.insert(0, str(ADDON_ROOT))
 
 from ha_relay_bridge.bridge import RelayBridge  # noqa: E402
-from ha_relay_bridge.config import BridgeSettings  # noqa: E402
+from ha_relay_bridge.config import BridgeSettings, normalize_relay_url  # noqa: E402
 from ha_relay_bridge.ha_client import HAClient  # noqa: E402
 
 FAKE_SUPERVISOR_TOKEN = "fake-supervisor-token-for-e2e"
@@ -49,11 +46,18 @@ class FakeHomeAssistant:
             "switch.demo_plug": _state_record(
                 "switch.demo_plug", "off", {"friendly_name": "插座"}
             ),
+            "fan.demo_fan": _state_record("fan.demo_fan", "off", {"friendly_name": "风扇"}),
+            "sensor.demo_temperature": _state_record(
+                "sensor.demo_temperature",
+                "23.5",
+                {"friendly_name": "室内温度", "unit_of_measurement": "°C", "unused_blob": "x" * 50},
+            ),
         }
         self.service_calls: list[dict[str, str]] = []
         self.auth_ok_count = 0
         self.auth_failures = 0
         app = web.Application(middlewares=[self._auth_middleware])
+        app.router.add_get("/api/states", self.list_states)
         app.router.add_get("/api/states/{entity_id}", self.get_state)
         app.router.add_post("/api/services/{domain}/{service}", self.call_service)
         self.server = TestServer(app)
@@ -65,6 +69,9 @@ class FakeHomeAssistant:
             return web.json_response({"message": "Unauthorized"}, status=401)
         self.auth_ok_count += 1
         return await handler(request)
+
+    async def list_states(self, _: web.Request) -> web.Response:
+        return web.json_response(list(self.states.values()))
 
     async def get_state(self, request: web.Request) -> web.Response:
         entity_id = request.match_info["entity_id"]
@@ -80,15 +87,16 @@ class FakeHomeAssistant:
         except ValueError:
             return web.json_response({"message": "Invalid JSON"}, status=400)
         entity_id = body.get("entity_id") if isinstance(body, dict) else None
-        if (
-            domain not in ("light", "switch")
-            or service not in ("turn_on", "turn_off")
-            or not isinstance(entity_id, str)
-            or not entity_id.startswith(domain + ".")
-            or entity_id not in self.states
-        ):
+        if not isinstance(entity_id, str) or entity_id not in self.states:
             return web.json_response({"message": "Not found"}, status=404)
-        self.states[entity_id]["state"] = "on" if service == "turn_on" else "off"
+        state = self.states[entity_id]["state"]
+        if service == "turn_on":
+            state = "on"
+        elif service == "turn_off":
+            state = "off"
+        elif service == "toggle":
+            state = "off" if state == "on" else "on"
+        self.states[entity_id]["state"] = state
         self.service_calls.append(
             {"domain": domain, "service": service, "entity_id": entity_id}
         )
@@ -106,13 +114,11 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         await self.fake_ha.server.close()
         await self.stop_relay()
 
-    async def test_real_addon_bridge_controls_fake_home_assistant(self) -> None:
-        allowed = ["light.demo_kitchen", "switch.demo_plug"]
+    def make_bridge(self, *, device_name: str = "我的家") -> tuple[RelayBridge, asyncio.Task[None]]:
         bridge_settings = BridgeSettings(
-            relay_url=self.ws_url + "/ws/bridge",
+            relay_url=normalize_relay_url(self.base_url),
             device_id=DEVICE_1,
-            device_token=DEVICE_TOKENS[DEVICE_1],
-            allowed_entities=tuple(allowed),
+            device_name=device_name,
             ha_url=self.ha_base_url + "/api",
             supervisor_token=FAKE_SUPERVISOR_TOKEN,
             ha_timeout_s=2.0,
@@ -126,23 +132,39 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
             timeout_s=bridge_settings.ha_timeout_s,
         )
         bridge = RelayBridge(bridge_settings, ha_client)
-        bridge_task = asyncio.create_task(bridge.run_forever())
+        return bridge, asyncio.create_task(bridge.run_forever())
+
+    async def post(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        status, data, _ = await self.http(
+            "POST", f"/api/v1/devices/{DEVICE_1}/commands", json_body=body
+        )
+        return status, data
+
+    async def test_real_addon_bridge_controls_fake_home_assistant(self) -> None:
+        _, bridge_task = self.make_bridge()
         try:
             await self.wait_online(DEVICE_1, True)
             info = await self.device_info(DEVICE_1)
-            self.assertEqual(info["allowed_entities"], sorted(allowed))
-            self.assertNotIn("sensor.demo_temperature", info["allowed_entities"])
+            self.assertEqual(info["name"], "我的家")
+            self.assertNotIn("allowed_entities", info)
 
-            async def post(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-                status, data, _ = await self.http(
-                    "POST",
-                    f"/api/v1/devices/{DEVICE_1}/commands",
-                    token=DEMO_USER_TOKEN,
-                    json_body=body,
-                )
-                return status, data
+            # No allowlist: states.list returns every entity from Home Assistant.
+            status, data = await self.post(
+                {"request_id": "req-e2e-list-0001", "action": "states.list"}
+            )
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["data"]["count"], 4)
+            by_id = {item["entity_id"]: item for item in data["data"]["entities"]}
+            self.assertEqual(set(by_id), set(self.fake_ha.states))
+            self.assertEqual(by_id["sensor.demo_temperature"]["state"], "23.5")
+            self.assertEqual(
+                by_id["sensor.demo_temperature"]["attributes"]["unit_of_measurement"], "°C"
+            )
+            self.assertNotIn(
+                "unused_blob", by_id["sensor.demo_temperature"]["attributes"]
+            )
 
-            status, data = await post(
+            status, data = await self.post(
                 {
                     "request_id": "req-e2e-state-0001",
                     "action": "state.get",
@@ -158,9 +180,11 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
                 ("req-e2e-light-off-0001", "light.turn_off", "light.demo_kitchen", "off"),
                 ("req-e2e-switch-on-0001", "switch.turn_on", "switch.demo_plug", "on"),
                 ("req-e2e-switch-off-0001", "switch.turn_off", "switch.demo_plug", "off"),
+                ("req-e2e-fan-on-0001", "fan.turn_on", "fan.demo_fan", "on"),
+                ("req-e2e-cross-on-0001", "homeassistant.turn_on", "switch.demo_plug", "on"),
             ]:
                 with self.subTest(action=action):
-                    status, data = await post(
+                    status, data = await self.post(
                         {
                             "request_id": request_id,
                             "action": action,
@@ -180,25 +204,13 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
                         },
                     )
 
-            self.assertEqual(len(self.fake_ha.service_calls), 4)
-            # The real bridge's allowlist blocks an entity that the demo
-            # account's device row knows about but the add-on did not allow.
-            status, data = await post(
-                {
-                    "request_id": "req-e2e-not-allowed-0001",
-                    "action": "state.get",
-                    "entity_id": "sensor.demo_temperature",
-                }
-            )
-            self.assertEqual(status, 422, data)
-            self.assertEqual(data["error"]["code"], "entity_not_allowed")
-            self.assertEqual(len(self.fake_ha.service_calls), 4)
+            self.assertEqual(len(self.fake_ha.service_calls), 6)
 
             # Several concurrent REST calls share one WebSocket and each gets
             # back its own request_id/result.
             results = await asyncio.gather(
                 *[
-                    post(
+                    self.post(
                         {
                             "request_id": f"req-e2e-concurrent-{index:04d}",
                             "action": "state.get",
@@ -212,7 +224,7 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status, 200, data)
                 self.assertEqual(data["request_id"], f"req-e2e-concurrent-{index:04d}")
                 self.assertEqual(data["data"]["entity_id"], "switch.demo_plug")
-                self.assertEqual(data["data"]["state"], "off")
+                self.assertEqual(data["data"]["state"], "on")
 
             # Inside HAOS the Supervisor injects this token; the fake HA above
             # verifies the real bridge always sent it as a Bearer token.
@@ -223,16 +235,18 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(bridge_task, return_exceptions=True)
 
     async def test_real_addon_bridge_is_offline_when_socket_is_down(self) -> None:
-        # A valid device row exists, but no bridge is connected yet.
-        status, data, _ = await self.http(
-            "POST",
-            f"/api/v1/devices/{DEVICE_1}/commands",
-            token=DEMO_USER_TOKEN,
-            json_body={
+        _, bridge_task = self.make_bridge()
+        await self.wait_online(DEVICE_1, True)
+        bridge_task.cancel()
+        await asyncio.gather(bridge_task, return_exceptions=True)
+        await self.wait_online(DEVICE_1, False)
+
+        status, data = await self.post(
+            {
                 "request_id": "req-e2e-offline-0001",
                 "action": "state.get",
-                "entity_id": DEFAULT_ENTITIES[DEVICE_1][0],
-            },
+                "entity_id": "light.demo_kitchen",
+            }
         )
         self.assertEqual(status, 503, data)
         self.assertEqual(data["error"]["code"], "device_offline")

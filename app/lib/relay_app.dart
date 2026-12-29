@@ -1,24 +1,26 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'devices_page.dart';
 import 'models.dart';
 import 'relay_api.dart';
 
-typedef RelayApiFactory = RelayApiClient Function(String baseUrl, String token);
+typedef RelayApiFactory = RelayApiClient Function(String baseUrl);
 
 class RelayApp extends StatelessWidget {
   const RelayApp({
     super.key,
     this.initialBaseUrl = 'http://10.0.2.2:8080',
-    this.initialToken = '',
+    this.initialUsername = 'admin',
+    this.initialPassword = '',
     this.apiFactory,
     this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
   final String initialBaseUrl;
-  final String initialToken;
+  final String initialUsername;
+  final String initialPassword;
   final RelayApiFactory? apiFactory;
+
   /// Polling interval for the device list; null disables automatic refresh.
   final Duration? autoRefreshInterval;
 
@@ -79,7 +81,8 @@ class RelayApp extends StatelessWidget {
       ),
       home: ConnectPage(
         initialBaseUrl: initialBaseUrl,
-        initialToken: initialToken,
+        initialUsername: initialUsername,
+        initialPassword: initialPassword,
         apiFactory: apiFactory,
         autoRefreshInterval: autoRefreshInterval,
       ),
@@ -91,13 +94,15 @@ class ConnectPage extends StatefulWidget {
   const ConnectPage({
     super.key,
     required this.initialBaseUrl,
-    required this.initialToken,
+    required this.initialUsername,
+    required this.initialPassword,
     this.apiFactory,
     this.autoRefreshInterval = DevicesPage.defaultAutoRefreshInterval,
   });
 
   final String initialBaseUrl;
-  final String initialToken;
+  final String initialUsername;
+  final String initialPassword;
   final RelayApiFactory? apiFactory;
   final Duration? autoRefreshInterval;
 
@@ -107,7 +112,8 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   late final TextEditingController _baseUrlController;
-  late final TextEditingController _tokenController;
+  late final TextEditingController _usernameController;
+  late final TextEditingController _passwordController;
   bool _connecting = false;
   String? _error;
 
@@ -115,13 +121,15 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     _baseUrlController = TextEditingController(text: widget.initialBaseUrl);
-    _tokenController = TextEditingController(text: widget.initialToken);
+    _usernameController = TextEditingController(text: widget.initialUsername);
+    _passwordController = TextEditingController(text: widget.initialPassword);
   }
 
   @override
   void dispose() {
     _baseUrlController.dispose();
-    _tokenController.dispose();
+    _usernameController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
@@ -136,20 +144,14 @@ class _ConnectPageState extends State<ConnectPage> {
       setState(() => _error = error.message);
       return;
     }
-    final token = _tokenController.text.trim();
-    if (token.isEmpty) {
-      setState(() => _error = '请输入用户令牌');
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text;
+    if (username.isEmpty) {
+      setState(() => _error = '请输入用户名');
       return;
     }
-    final uri = Uri.parse(baseUrl);
-    final host = uri.host.toLowerCase();
-    final isLoopback =
-        host == 'localhost' ||
-        host == '127.0.0.1' ||
-        host == '::1' ||
-        host == '10.0.2.2';
-    if (uri.scheme == 'http' && kReleaseMode && !isLoopback) {
-      setState(() => _error = '正式版本请使用 https:// 地址；调试构建可通过 http 连接局域网测试服务器');
+    if (password.isEmpty) {
+      setState(() => _error = '请输入密码');
       return;
     }
 
@@ -159,9 +161,10 @@ class _ConnectPageState extends State<ConnectPage> {
       _error = null;
     });
     final api =
-        widget.apiFactory?.call(baseUrl, token) ??
-        RelayApiClient(baseUrl: baseUrl, token: token);
+        widget.apiFactory?.call(baseUrl) ??
+        RelayApiClient(baseUrl: baseUrl);
     try {
+      await api.login(username: username, password: password);
       final listing = await api.listDevices();
       if (!mounted) {
         api.close();
@@ -254,7 +257,7 @@ class _ConnectPageState extends State<ConnectPage> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '通过自建中继，安全地远程控制家里的 Home Assistant',
+                          '通过自建中继，远程控制家里的 Home Assistant',
                           textAlign: TextAlign.center,
                           style: textTheme.bodyMedium?.copyWith(
                             color: const Color(0xFF64748B),
@@ -279,21 +282,39 @@ class _ConnectPageState extends State<ConnectPage> {
                                   key: const Key('base-url-field'),
                                   controller: _baseUrlController,
                                   enabled: !_connecting,
-                                  keyboardType: TextInputType.url,
+                                  // 全部输入框使用普通明文键盘，避免输入法弹出安全键盘。
+                                  keyboardType: TextInputType.text,
                                   obscureText: false,
                                   autocorrect: false,
                                   enableSuggestions: false,
                                   textInputAction: TextInputAction.next,
                                   decoration: const InputDecoration(
                                     labelText: '服务器地址',
-                                    hintText: 'https://relay.example.com',
+                                    hintText: '192.168.1.10:8080',
+                                    helperText: '直接填 IP:端口 或域名，默认使用 http',
                                     prefixIcon: Icon(Icons.link_rounded),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextField(
+                                  key: const Key('username-field'),
+                                  controller: _usernameController,
+                                  enabled: !_connecting,
+                                  keyboardType: TextInputType.text,
+                                  obscureText: false,
+                                  autocorrect: false,
+                                  enableSuggestions: false,
+                                  textInputAction: TextInputAction.next,
+                                  decoration: const InputDecoration(
+                                    labelText: '用户名',
+                                    hintText: 'admin',
+                                    prefixIcon: Icon(Icons.person_outline_rounded),
                                   ),
                                 ),
                                 const SizedBox(height: 14),
                                 TextField(
-                                  key: const Key('token-field'),
-                                  controller: _tokenController,
+                                  key: const Key('password-field'),
+                                  controller: _passwordController,
                                   enabled: !_connecting,
                                   keyboardType: TextInputType.text,
                                   obscureText: false,
@@ -302,9 +323,9 @@ class _ConnectPageState extends State<ConnectPage> {
                                   textInputAction: TextInputAction.done,
                                   onSubmitted: (_) => _connect(),
                                   decoration: const InputDecoration(
-                                    labelText: '用户令牌',
-                                    hintText: '登录中继服务器使用的用户 token',
-                                    prefixIcon: Icon(Icons.key_rounded),
+                                    labelText: '密码',
+                                    hintText: '服务器登录密码',
+                                    prefixIcon: Icon(Icons.lock_outline_rounded),
                                   ),
                                 ),
                                 if (_error != null) ...[
@@ -357,7 +378,7 @@ class _ConnectPageState extends State<ConnectPage> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  '令牌会在输入框中明文显示（请留意周围环境），仅保存在本次运行的内存中，不会写入磁盘或 Android 的 Home Assistant 长期令牌。',
+                                  '密码以普通明文输入框显示（不使用安全键盘），仅用于本次登录换取临时会话，不会保存到手机磁盘。',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: const Color(0xFF7C8BA1),
                                     height: 1.45,
@@ -397,20 +418,20 @@ class _ConnectPageState extends State<ConnectPage> {
                               ),
                               const SizedBox(height: 8),
                               const _HintLine(
-                                'Android 模拟器访问电脑上的 Demo：http://10.0.2.2:8080',
+                                '服务器地址直接填 192.168.1.10:8080 这样的 IP:端口 或域名即可，默认使用 http',
                               ),
                               const _HintLine(
-                                '真机 USB 调试：先执行 adb reverse tcp:8080 tcp:8080，再填 http://127.0.0.1:8080',
+                                '没有 SSL 证书也能直接连接，不需要强制 https',
                               ),
                               const _HintLine(
-                                '正式服务器请使用 https://；调试构建可用 http 连接局域网测试服务器',
+                                '初始账号为 admin，密码见服务器 .env 或部署脚本输出',
                               ),
                             ],
                           ),
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'HA Relay Demo · 仅支持开灯、关灯、开关通断与读取状态',
+                          'HA Relay · 自动列出在线设备的全部实体，可控制灯、开关等设备',
                           textAlign: TextAlign.center,
                           style: textTheme.bodySmall?.copyWith(
                             color: const Color(0xFF8A99AD),

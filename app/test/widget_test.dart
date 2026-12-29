@@ -6,44 +6,43 @@ import 'package:ha_relay_app/relay_api.dart';
 import 'package:ha_relay_app/relay_app.dart';
 
 const _listing = DeviceListing(
-  user: RelayUser(userId: 'u_demo', displayName: '演示用户'),
+  user: RelayUser(userId: 'demo_user', displayName: '演示用户'),
   devices: [
-    RelayDevice(
-      deviceId: 'ha_001',
-      name: '我的家',
-      online: true,
-      allowedEntities: ['light.kitchen', 'switch.garden', 'sensor.temperature'],
-    ),
-    RelayDevice(
-      deviceId: 'ha_002',
-      name: '书房',
-      online: false,
-      allowedEntities: ['switch.study'],
-    ),
+    RelayDevice(deviceId: 'ha_001', name: '我的家', online: true),
+    RelayDevice(deviceId: 'ha_002', name: '书房', online: false),
   ],
 );
 
-Map<String, EntityState> _sampleStates() => {
-  'ha_001|light.kitchen': const EntityState(
-    entityId: 'light.kitchen',
-    state: 'off',
-    attributes: {'friendly_name': '厨房灯'},
-  ),
-  'ha_001|switch.garden': const EntityState(
-    entityId: 'switch.garden',
-    state: 'off',
-    attributes: {'friendly_name': '花园插座'},
-  ),
-  'ha_001|sensor.temperature': const EntityState(
-    entityId: 'sensor.temperature',
-    state: '24.5',
-    attributes: {'friendly_name': '室内温度', 'unit_of_measurement': '°C'},
-  ),
-  'ha_002|switch.study': const EntityState(
-    entityId: 'switch.study',
-    state: 'off',
-    attributes: {'friendly_name': '书房插座'},
-  ),
+Map<String, List<EntityState>> _sampleEntities() => {
+  'ha_001': const [
+    EntityState(
+      entityId: 'light.kitchen',
+      state: 'off',
+      attributes: {'friendly_name': '厨房灯'},
+    ),
+    EntityState(
+      entityId: 'switch.garden',
+      state: 'off',
+      attributes: {'friendly_name': '花园插座'},
+    ),
+    EntityState(
+      entityId: 'sensor.temperature',
+      state: '24.5',
+      attributes: {'friendly_name': '室内温度', 'unit_of_measurement': '°C'},
+    ),
+    EntityState(
+      entityId: 'fan.bedroom',
+      state: 'off',
+      attributes: {'friendly_name': '卧室风扇'},
+    ),
+  ],
+  'ha_002': const [
+    EntityState(
+      entityId: 'switch.study',
+      state: 'off',
+      attributes: {'friendly_name': '书房插座'},
+    ),
+  ],
 };
 
 class _RecordedCall {
@@ -51,7 +50,7 @@ class _RecordedCall {
     required this.deviceId,
     required this.action,
     required this.entityId,
-    required this.requestId,
+    this.requestId,
   });
 
   final String deviceId;
@@ -63,15 +62,21 @@ class _RecordedCall {
 class _FakeRelayApi implements RelayApiClient {
   _FakeRelayApi({
     required this.listing,
-    required Map<String, EntityState> states,
+    required Map<String, List<EntityState>> entities,
     this.failFirstCommands = 0,
-  }) : states = Map<String, EntityState>.of(states);
+  }) : entities = {
+         for (final entry in entities.entries)
+           entry.key: List<EntityState>.of(entry.value),
+       };
 
   DeviceListing listing;
-  final Map<String, EntityState> states;
+  final Map<String, List<EntityState>> entities;
   int failFirstCommands;
+  Object? loginError;
   Object? listError;
-  Object? stateReadError;
+  Object? listEntitiesError;
+  String? lastUsername;
+  String? lastPassword;
 
   @override
   String baseUrl = '';
@@ -83,12 +88,39 @@ class _FakeRelayApi implements RelayApiClient {
   final List<_RecordedCall> calls = [];
 
   @override
+  Future<RelayUser> login({
+    required String username,
+    required String password,
+  }) async {
+    lastUsername = username;
+    lastPassword = password;
+    final error = loginError;
+    if (error != null) {
+      throw error;
+    }
+    token = 'session-token';
+    return listing.user;
+  }
+
+  @override
   Future<DeviceListing> listDevices() async {
     final error = listError;
     if (error != null) {
       throw error;
     }
     return listing;
+  }
+
+  @override
+  Future<List<EntityState>> listEntities(String deviceId) async {
+    calls.add(
+      _RecordedCall(deviceId: deviceId, action: 'states.list', entityId: ''),
+    );
+    final error = listEntitiesError;
+    if (error != null) {
+      throw error;
+    }
+    return List<EntityState>.of(entities[deviceId] ?? const []);
   }
 
   @override
@@ -106,13 +138,16 @@ class _FakeRelayApi implements RelayApiClient {
         requestId: requestId,
       ),
     );
-    final key = '$deviceId|$entityId';
-    final current = states[key]!;
+    final list = entities.putIfAbsent(deviceId, () => <EntityState>[]);
+    final index = list.indexWhere((item) => item.entityId == entityId);
+    final current = index >= 0
+        ? list[index]
+        : EntityState(
+            entityId: entityId,
+            state: 'off',
+            attributes: const {},
+          );
     if (action == 'state.get') {
-      final error = stateReadError;
-      if (error != null) {
-        throw error;
-      }
       return current;
     }
     if (failFirstCommands > 0) {
@@ -135,7 +170,11 @@ class _FakeRelayApi implements RelayApiClient {
       state: nextValue,
       attributes: current.attributes,
     );
-    states[key] = next;
+    if (index >= 0) {
+      list[index] = next;
+    } else {
+      list.add(next);
+    }
     return next;
   }
 
@@ -144,6 +183,13 @@ class _FakeRelayApi implements RelayApiClient {
     closed = true;
   }
 }
+
+Iterable<_RecordedCall> _commands(_FakeRelayApi fake) => fake.calls.where(
+  (call) => call.action != 'states.list' && call.action != 'state.get',
+);
+
+int _listCalls(_FakeRelayApi fake) =>
+    fake.calls.where((call) => call.action == 'states.list').length;
 
 void _usePhoneSurface(WidgetTester tester) {
   tester.view.physicalSize = const Size(1170, 2532);
@@ -154,94 +200,102 @@ void _usePhoneSurface(WidgetTester tester) {
 
 Widget _appWith(
   _FakeRelayApi fake, {
-  String token = '',
+  String username = 'admin',
+  String password = 'admin123',
   Duration? autoRefreshInterval,
 }) {
   return RelayApp(
-    initialBaseUrl: 'https://relay.example.com',
-    initialToken: token,
+    initialBaseUrl: 'relay.example.com:8080',
+    initialUsername: username,
+    initialPassword: password,
     autoRefreshInterval: autoRefreshInterval,
-    apiFactory: (baseUrl, incomingToken) {
+    apiFactory: (baseUrl) {
       fake.baseUrl = baseUrl;
-      fake.token = incomingToken;
       return fake;
     },
   );
 }
 
 void main() {
-  testWidgets('连接页使用普通明文键盘，不隐藏令牌', (tester) async {
+  testWidgets('连接页所有输入框使用普通明文键盘，不隐藏内容', (tester) async {
     _usePhoneSurface(tester);
     await tester.pumpWidget(
       const RelayApp(
         initialBaseUrl: 'https://relay.example.com',
-        initialToken: 'demo-token',
+        initialUsername: 'admin',
+        initialPassword: 'demo-password',
       ),
     );
 
-    final urlField = tester.widget<TextField>(
+    final addressField = tester.widget<TextField>(
       find.byKey(const Key('base-url-field')),
     );
-    final tokenField = tester.widget<TextField>(
-      find.byKey(const Key('token-field')),
+    final usernameField = tester.widget<TextField>(
+      find.byKey(const Key('username-field')),
     );
-    expect(urlField.obscureText, isFalse);
-    expect(tokenField.obscureText, isFalse);
-    expect(urlField.keyboardType, TextInputType.url);
-    expect(tokenField.keyboardType, TextInputType.text);
+    final passwordField = tester.widget<TextField>(
+      find.byKey(const Key('password-field')),
+    );
+    for (final field in [addressField, usernameField, passwordField]) {
+      expect(field.obscureText, isFalse);
+      expect(field.keyboardType, TextInputType.text);
+    }
     expect(find.byIcon(Icons.visibility_outlined), findsNothing);
     expect(find.byIcon(Icons.visibility_off_outlined), findsNothing);
-    expect(find.textContaining('明文显示'), findsOneWidget);
+    expect(find.textContaining('普通明文输入框'), findsOneWidget);
+    expect(find.textContaining('安全键盘'), findsOneWidget);
   });
 
-  testWidgets('连接页校验地址与令牌，并显示认证失败信息', (tester) async {
+  testWidgets('连接页补全裸地址、校验必填项并显示登录失败信息', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
-    fake.listError = const RelayApiException(
-      code: 'invalid_token',
-      message: '用户令牌无效',
-      statusCode: 401,
-    );
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
     await tester.pumpWidget(
       RelayApp(
-        apiFactory: (baseUrl, token) {
+        apiFactory: (baseUrl) {
           fake.baseUrl = baseUrl;
-          fake.token = token;
           return fake;
         },
       ),
     );
 
     expect(find.text('连接到中继服务器'), findsOneWidget);
-    await tester.enterText(
-      find.byKey(const Key('base-url-field')),
-      'relay.example.com',
-    );
-    await tester.enterText(find.byKey(const Key('token-field')), 'demo-token');
+    await tester.enterText(find.byKey(const Key('base-url-field')), '');
+    await tester.enterText(find.byKey(const Key('password-field')), 'pw');
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pump();
-
-    expect(find.textContaining('服务器地址必须是'), findsOneWidget);
-    expect(fake.baseUrl, isEmpty, reason: '地址不合法时不应发起请求');
+    expect(find.text('服务器地址不能为空'), findsOneWidget);
+    expect(fake.calls, isEmpty, reason: '地址不合法时不应发起请求');
 
     await tester.enterText(
       find.byKey(const Key('base-url-field')),
-      'https://relay.example.com/',
+      'relay.example.com:8080',
+    );
+    await tester.enterText(find.byKey(const Key('username-field')), '');
+    await tester.tap(find.byKey(const Key('connect-button')));
+    await tester.pump();
+    expect(find.text('请输入用户名'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('username-field')), 'admin');
+    fake.loginError = const RelayApiException(
+      code: 'invalid_credentials',
+      message: '用户名或密码错误',
+      statusCode: 401,
     );
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
-    expect(fake.baseUrl, 'https://relay.example.com');
-    expect(fake.token, 'demo-token');
-    expect(find.textContaining('用户令牌无效（invalid_token）'), findsOneWidget);
+    expect(fake.baseUrl, 'http://relay.example.com:8080');
+    expect(fake.lastUsername, 'admin');
+    expect(fake.lastPassword, 'pw');
+    expect(find.textContaining('用户名或密码错误（invalid_credentials）'), findsOneWidget);
     expect(find.text('连接到中继服务器'), findsOneWidget);
     expect(fake.closed, isTrue);
   });
 
-  testWidgets('连接后只读取在线设备的白名单状态并可开关灯光', (tester) async {
+  testWidgets('连接后只读取在线设备的全部实体，并可开关灯光和风扇', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
-    await tester.pumpWidget(_appWith(fake, token: 'demo-token'));
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
+    await tester.pumpWidget(_appWith(fake));
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
@@ -250,28 +304,21 @@ void main() {
     expect(find.text('在线'), findsOneWidget);
     expect(find.text('离线'), findsOneWidget);
     expect(find.textContaining('演示用户 · 2 台设备'), findsOneWidget);
+    expect(find.textContaining('设备离线，等待加载项重连'), findsOneWidget);
     expect(find.text('light.kitchen · 已关闭'), findsOneWidget);
     expect(find.text('sensor.temperature · 24.5°C'), findsOneWidget);
+    expect(find.text('fan.bedroom · 已关闭'), findsOneWidget);
+    expect(find.text('卧室风扇'), findsOneWidget);
 
-    final initialReads = fake.calls
-        .where((call) => call.action == 'state.get')
-        .map((call) => call.entityId)
-        .toSet();
-    expect(initialReads, {
-      'light.kitchen',
-      'switch.garden',
-      'sensor.temperature',
-    });
+    final listCalls = fake.calls
+        .where((call) => call.action == 'states.list')
+        .toList();
+    expect(listCalls.map((call) => call.deviceId).toSet(), {'ha_001'});
     expect(
-      fake.calls.any((call) => call.deviceId == 'ha_002'),
-      isFalse,
-      reason: '离线设备不应发起 state.get',
+      fake.calls.where((call) => call.action == 'state.get'),
+      isEmpty,
+      reason: '实体状态由 states.list 一次性读取，不再逐个 state.get',
     );
-
-    final offlineSwitch = tester.widget<Switch>(
-      find.byKey(const ValueKey('entity-switch-switch.study')),
-    );
-    expect(offlineSwitch.onChanged, isNull);
 
     await tester.ensureVisible(
       find.byKey(const ValueKey('entity-switch-light.kitchen')),
@@ -279,10 +326,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('entity-switch-light.kitchen')));
     await tester.pumpAndSettle();
 
-    final firstCommand = fake.calls
-        .where((call) => call.action != 'state.get')
-        .toList()
-        .single;
+    final firstCommand = _commands(fake).single;
     expect(firstCommand.deviceId, 'ha_001');
     expect(firstCommand.action, 'light.turn_on');
     expect(firstCommand.entityId, 'light.kitchen');
@@ -295,13 +339,21 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('entity-switch-light.kitchen')));
     await tester.pumpAndSettle();
 
-    final secondCommand = fake.calls
-        .where((call) => call.action != 'state.get')
-        .toList()
-        .last;
+    final secondCommand = _commands(fake).last;
     expect(secondCommand.action, 'light.turn_off');
     expect(secondCommand.requestId, isNot(firstCommand.requestId));
     expect(find.text('light.kitchen · 已关闭'), findsOneWidget);
+
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('entity-switch-fan.bedroom')),
+    );
+    await tester.tap(find.byKey(const ValueKey('entity-switch-fan.bedroom')));
+    await tester.pumpAndSettle();
+
+    final fanCommand = _commands(fake).last;
+    expect(fanCommand.action, 'fan.turn_on');
+    expect(fanCommand.entityId, 'fan.bedroom');
+    expect(find.text('fan.bedroom · 已开启'), findsOneWidget);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -311,8 +363,8 @@ void main() {
 
   testWidgets('快捷示例的单个按钮可以一键开灯和关灯', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
-    await tester.pumpWidget(_appWith(fake, token: 'demo-token'));
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
+    await tester.pumpWidget(_appWith(fake));
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
@@ -330,10 +382,7 @@ void main() {
     await tester.tap(find.byKey(const Key('quick-demo-toggle')));
     await tester.pumpAndSettle();
 
-    final onCommand = fake.calls
-        .where((call) => call.action != 'state.get')
-        .toList()
-        .single;
+    final onCommand = _commands(fake).single;
     expect(onCommand.deviceId, 'ha_001');
     expect(onCommand.entityId, 'light.kitchen');
     expect(onCommand.action, 'light.turn_on');
@@ -350,10 +399,7 @@ void main() {
     await tester.tap(find.byKey(const Key('quick-demo-toggle')));
     await tester.pumpAndSettle();
 
-    final offCommand = fake.calls
-        .where((call) => call.action != 'state.get')
-        .toList()
-        .last;
+    final offCommand = _commands(fake).last;
     expect(offCommand.action, 'light.turn_off');
     expect(offCommand.requestId, isNot(onCommand.requestId));
     expect(find.text('一键开灯'), findsOneWidget);
@@ -363,22 +409,25 @@ void main() {
   testWidgets('指令超时后显示重试横幅，重试复用同一个 request_id', (tester) async {
     _usePhoneSurface(tester);
     const singleListing = DeviceListing(
-      user: RelayUser(userId: 'u_demo', displayName: '演示用户'),
+      user: RelayUser(userId: 'demo_user', displayName: '演示用户'),
       devices: [
-        RelayDevice(
-          deviceId: 'ha_001',
-          name: '我的家',
-          online: true,
-          allowedEntities: ['light.kitchen'],
-        ),
+        RelayDevice(deviceId: 'ha_001', name: '我的家', online: true),
       ],
     );
     final fake = _FakeRelayApi(
       listing: singleListing,
-      states: _sampleStates(),
+      entities: {
+        'ha_001': const [
+          EntityState(
+            entityId: 'light.kitchen',
+            state: 'off',
+            attributes: {'friendly_name': '厨房灯'},
+          ),
+        ],
+      },
       failFirstCommands: 1,
     );
-    await tester.pumpWidget(_appWith(fake, token: 'demo-token'));
+    await tester.pumpWidget(_appWith(fake));
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
@@ -391,10 +440,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('entity-switch-light.kitchen')));
     await tester.pumpAndSettle();
 
-    final firstCommand = fake.calls
-        .where((call) => call.action != 'state.get')
-        .toList()
-        .single;
+    final firstCommand = _commands(fake).single;
     expect(firstCommand.action, 'light.turn_on');
     expect(find.byKey(const Key('retry-command-banner')), findsOneWidget);
     expect(find.text('指令结果未确认'), findsOneWidget);
@@ -408,9 +454,7 @@ void main() {
     await tester.tap(find.byKey(const Key('retry-command-button')));
     await tester.pumpAndSettle();
 
-    final commands = fake.calls
-        .where((call) => call.action != 'state.get')
-        .toList();
+    final commands = _commands(fake).toList();
     expect(commands, hasLength(2));
     expect(commands.last.requestId, firstCommand.requestId);
     expect(commands.last.action, 'light.turn_on');
@@ -421,8 +465,8 @@ void main() {
 
   testWidgets('刷新设备列表失败时保留当前设备并可重试', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
-    await tester.pumpWidget(_appWith(fake, token: 'demo-token'));
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
+    await tester.pumpWidget(_appWith(fake));
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
@@ -448,13 +492,9 @@ void main() {
 
   testWidgets('同步概览显示在线设备，自动刷新可按开关暂停和恢复', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
     await tester.pumpWidget(
-      _appWith(
-        fake,
-        token: 'demo-token',
-        autoRefreshInterval: const Duration(seconds: 10),
-      ),
+      _appWith(fake, autoRefreshInterval: const Duration(seconds: 10)),
     );
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
@@ -464,19 +504,14 @@ void main() {
     expect(find.text('每 10 秒自动刷新'), findsOneWidget);
     expect(find.textContaining('最近同步 '), findsOneWidget);
 
-    final initialReads = fake.calls
-        .where((call) => call.action == 'state.get')
-        .length;
-    expect(initialReads, 3);
+    final initialLists = _listCalls(fake);
+    expect(initialLists, 1);
 
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();
+    expect(_listCalls(fake), initialLists + 1);
     expect(
-      fake.calls.where((call) => call.action == 'state.get').length,
-      initialReads + 3,
-    );
-    expect(
-      fake.calls.where((call) => call.action != 'state.get'),
+      _commands(fake),
       isEmpty,
       reason: '自动刷新只能读取状态，不能操作设备',
     );
@@ -493,25 +528,21 @@ void main() {
     await tester.tap(find.byKey(const Key('auto-refresh-switch')));
     await tester.pumpAndSettle();
     expect(find.text('每 10 秒自动刷新'), findsOneWidget);
-    expect(fake.calls.length, pausedCount + 3);
+    expect(_listCalls(fake), initialLists + 2);
 
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('自动刷新遇到状态读取失败时显示提示且不清空已有状态', (tester) async {
+  testWidgets('自动刷新遇到实体读取失败时显示提示且不清空已有状态', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
     await tester.pumpWidget(
-      _appWith(
-        fake,
-        token: 'demo-token',
-        autoRefreshInterval: const Duration(seconds: 10),
-      ),
+      _appWith(fake, autoRefreshInterval: const Duration(seconds: 10)),
     );
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
-    fake.stateReadError = const RelayApiException(
+    fake.listEntitiesError = const RelayApiException(
       code: 'network_error',
       message: '自动刷新暂时失败',
       statusCode: 503,
@@ -524,7 +555,7 @@ void main() {
     expect(find.text('light.kitchen · 已关闭'), findsOneWidget);
     expect(find.text('在线设备 1 / 2'), findsOneWidget);
 
-    fake.stateReadError = null;
+    fake.listEntitiesError = null;
     await tester.tap(find.widgetWithText(TextButton, '重试'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('list-error-banner')), findsNothing);
@@ -535,36 +566,32 @@ void main() {
 
   testWidgets('App 暂停时停止自动刷新，恢复前台后立即同步', (tester) async {
     _usePhoneSurface(tester);
-    final fake = _FakeRelayApi(listing: _listing, states: _sampleStates());
+    final fake = _FakeRelayApi(listing: _listing, entities: _sampleEntities());
     await tester.pumpWidget(
-      _appWith(
-        fake,
-        token: 'demo-token',
-        autoRefreshInterval: const Duration(seconds: 10),
-      ),
+      _appWith(fake, autoRefreshInterval: const Duration(seconds: 10)),
     );
     await tester.tap(find.byKey(const Key('connect-button')));
     await tester.pumpAndSettle();
 
-    final beforePause = fake.calls.length;
+    final beforePause = _listCalls(fake);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     await tester.pump(const Duration(seconds: 21));
     await tester.pumpAndSettle();
-    expect(fake.calls.length, beforePause, reason: '后台不应继续轮询服务器');
+    expect(_listCalls(fake), beforePause, reason: '后台不应继续轮询服务器');
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(fake.calls.length, beforePause + 3, reason: '回到前台应立即同步一次');
+    expect(_listCalls(fake), beforePause + 1, reason: '回到前台应立即同步一次');
 
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('EntityTile 对离线设备禁用控制，传感器不显示开关', (tester) async {
+  testWidgets('EntityTile 对离线设备禁用控制，传感器不显示开关，风扇可控制', (tester) async {
     var toggled = false;
     await tester.pumpWidget(
       MaterialApp(
@@ -600,6 +627,19 @@ void main() {
                 onRefresh: () {},
                 onToggle: (_) => toggled = true,
               ),
+              EntityTile(
+                entityId: 'fan.bedroom',
+                state: const EntityState(
+                  entityId: 'fan.bedroom',
+                  state: 'off',
+                  attributes: {'friendly_name': '卧室风扇'},
+                ),
+                online: true,
+                busy: false,
+                loading: false,
+                onRefresh: () {},
+                onToggle: (_) => toggled = true,
+              ),
             ],
           ),
         ),
@@ -610,6 +650,7 @@ void main() {
     expect(find.text('light.kitchen · 已开启'), findsOneWidget);
     expect(find.text('室内温度'), findsOneWidget);
     expect(find.text('sensor.temperature · 24.5°C'), findsOneWidget);
+    expect(find.text('卧室风扇'), findsOneWidget);
 
     final offlineSwitch = tester.widget<Switch>(
       find.byKey(const ValueKey('entity-switch-light.kitchen')),
@@ -628,6 +669,11 @@ void main() {
       find.byKey(const ValueKey('entity-refresh-sensor.temperature')),
     );
     expect(sensorRefresh.onPressed, isNotNull);
+
+    final fanSwitch = tester.widget<Switch>(
+      find.byKey(const ValueKey('entity-switch-fan.bedroom')),
+    );
+    expect(fanSwitch.onChanged, isNotNull);
     expect(toggled, isFalse);
   });
 }

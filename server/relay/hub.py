@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 from aiohttp import web
 
-from .errors import DeviceOfflineError, EntityNotAllowedError, RequestTimeoutError
+from .errors import DeviceOfflineError, RequestTimeoutError
 
 logger = logging.getLogger("relay.hub")
 
@@ -22,7 +23,6 @@ logger = logging.getLogger("relay.hub")
 class DeviceSession:
     device_id: str
     ws: web.WebSocketResponse
-    allowed_entities: frozenset[str]
     connected_at: str
     last_seen_at: str
     pending: dict[str, asyncio.Future[dict[str, Any]]] = field(default_factory=dict)
@@ -76,7 +76,7 @@ class Hub:
         device_id: str,
         *,
         action: str,
-        entity_id: str,
+        entity_id: str | None,
         timeout_s: float,
     ) -> dict[str, Any]:
         """Send one request to a device and await its correlated response."""
@@ -84,13 +84,8 @@ class Hub:
         session = self.get(device_id)
         if session is None:
             raise DeviceOfflineError("设备当前不在线")
-        # Re-check against the exact session that will receive the request: a
-        # reconnect may have replaced it with a narrower allowlist since the
-        # caller looked at the device.
-        if entity_id not in session.allowed_entities:
-            raise EntityNotAllowedError("该实体不在设备的允许列表中")
 
-        bridge_request_id = __import__("uuid").uuid4().hex
+        bridge_request_id = uuid.uuid4().hex
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
 
@@ -99,18 +94,19 @@ class Hub:
                 raise DeviceOfflineError("设备当前不在线")
             session.pending[bridge_request_id] = future
 
+        payload: dict[str, Any] = {
+            "type": "request",
+            "request_id": bridge_request_id,
+            "action": action,
+        }
+        if entity_id is not None:
+            payload["entity_id"] = entity_id
+
         try:
             async with session.send_lock:
                 if session.closed or session.ws.closed:
                     raise DeviceOfflineError("设备当前不在线")
-                await session.ws.send_json(
-                    {
-                        "type": "request",
-                        "request_id": bridge_request_id,
-                        "action": action,
-                        "entity_id": entity_id,
-                    }
-                )
+                await session.ws.send_json(payload)
         except DeviceOfflineError:
             session.pending.pop(bridge_request_id, None)
             if not future.done():
