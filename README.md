@@ -315,3 +315,8 @@ ha-relay-demo/
 - App 1.7.0（提交 `32111a9` / 远端 `be434e8`，2026-12-29）：
   - Android 工作流 **Build Android demo APK** 成功（run [`52484536260`](https://github.com/thedongcc/ha-relay/actions/runs/52484536260)）：`flutter analyze` 无问题、16 个测试通过、使用固定更新密钥签名并发布 [Release app-v1.7.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.7.0)。资产 `ha-relay-app-debug.apk` 大小 144,844,008 字节，SHA-256 `e2b7312b088d8276dc54b29ee7fb7586da1d6749ab3f581bcd5499aeb016ce56`。
   - 本机复验：`aapt2` 读出 `versionName=1.7.0`、`versionCode=9`、`minSdk=24`、`targetSdk=36`；`apksigner` 校验通过，签名证书 SHA-256 为 `46332462b629d5bc119a876f81c6b566a605349ecb99f858444434df22ef99cb`（与 1.1.1 起的更新密钥一致）。
+- App 1.8.0 + 全实体控制（本地提交 `cc22394` / 远端 `0af2951`，2026-12-29）：
+  - Android 工作流 **Build Android demo APK** 成功（run [`52494818850`](https://github.com/thedongcc/ha-relay/actions/runs/52494818850)）：`flutter analyze` 无问题、20 个测试通过、签名并发布 [Release app-v1.8.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.8.0)。资产 `ha-relay-app-debug.apk` 大小 144,856,296 字节，SHA-256 `781db0db1a635461b7d7d9aeb0245b6ab34d6d4641411f04de6b13d8cb4e2b95`。
+  - 本机下载复验：SHA-256 与 Release 的 `.sha256` 文件一致；`aapt2` 读出 `versionName=1.8.0`、`versionCode=10`、`minSdk=24`、`targetSdk=36`；`apksigner` 校验通过，签名证书 SHA-256 仍为 `46332462b629d5bc119a876f81c6b566a605349ecb99f858444434df22ef99cb`。
+  - 服务器工作流 **Build HA Relay Server** 成功（run [`52494818815`](https://github.com/thedongcc/ha-relay/actions/runs/52494818815)）：34 个 Python 测试通过，构建并推送 `ghcr.io/thedongcc/ha-relay:2.2.0` 与 `:latest`。
+  - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52494818804`](https://github.com/thedongcc/ha-relay/actions/runs/52494818804)）：构建并发布 `0.5.0` 多架构镜像。
