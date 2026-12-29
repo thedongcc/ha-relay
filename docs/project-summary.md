@@ -124,13 +124,16 @@ HAOS 加载项 ha_relay_bridge 0.3.0
 - `cd server && python -m unittest discover -s tests -v` → 24 个通过。
 - `cd app && flutter analyze` → 无问题；`flutter test` → 22 个通过。
 - 服务器测试包含真实加载项代码对假 HA API 的端到端测试（登录、自动注册、`states.list` 全部实体、灯/开关/风扇/homeassistant 服务调用、并发请求）。
+- 2026-12-29 推送简化版到 `main` 后的 GitHub Actions（提交 `bfb64bd`）三项全部成功：
+  - 服务器镜像 run [52435194109](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)（测试 + 构建推送 `2.0.0`/`latest` + 容器登录与 overview 冒烟）。
+  - 加载项镜像 run [52435194197](https://github.com/thedongcc/ha-relay/actions/runs/52435194197)（`0.3.0` 多架构）。
+  - Android run [52435194111](https://github.com/thedongcc/ha-relay/actions/runs/52435194111)，发布 [app-v1.3.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.3.0)（最新 Release），APK 143,430,714 字节，SHA-256 `2ae5f504217af509ca2d252bc0bfd80370fbdd8b83ac9eee4d13bfab35a9c72a`。
 
 ### 6.2 尚未验证（需要现场环境）
 
 - 真实 Ubuntu 24.04 + Docker Compose 部署、端口放行、HTTP 访问。
 - 真实 HAOS 中加载项仓库安装/更新、0.3.0 配置页、`/data/device_id` 持久化、Supervisor API 读取全部实体与调用服务。
 - 真实 Android 手机上普通明文输入法是否完全不弹安全键盘、HTTP 明文连接局域网服务器、全部实体列表/开关操作、自动刷新与重连。
-- GitHub Actions 在本次改动后的服务器镜像、加载项镜像、Android APK 发布结果（推送后由工作流产生）。
 - 真实 Home Assistant 全部实体列表的响应大小与耗时（目前实体上限 2000、属性做裁剪、中继 WebSocket 帧上限 8MB）。
 
 ## 7. 已知限制与后续建议

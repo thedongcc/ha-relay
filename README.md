@@ -276,4 +276,7 @@ ha-relay-demo/
 
 - 本机 Python：`cd server && python -m unittest discover -s tests -v` → **24 个测试通过**；覆盖账号登录、会话校验、设备自动注册、`states.list`、任意服务动作、参数校验、未知/离线/超时、幂等与 TTL、连接替换、心跳超时、hello 拒绝与旧数据库迁移、加载项配置/URL 归一化、真实加载项代码 + 假 HA API 的端到端调用、网页监控台页面与会话鉴权等。
 - 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **22 个测试通过**；覆盖裸地址补全、登录、全部实体读取、开关灯/风扇、快捷示例、超时重试、刷新失败保留状态、自动刷新与暂停/恢复、生命周期、普通明文键盘、离线禁用控制等。
-- 简化版（2.0.0 / 0.3.0 / 1.3.0）的镜像构建与 APK 发布将在推送到 GitHub 后由 Actions 自动完成，本文档暂不预填未产生的运行编号与校验值。
+- 简化版 CI（提交 `bfb64bd`，2026-12-29）：
+  - 服务器镜像工作流 **Build HA Relay Server** 成功（run [`52435194109`](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)）：Python 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:2.0.0` 与 `:latest`、容器内登录 + `overview` 冒烟测试。
+  - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52435194197`](https://github.com/thedongcc/ha-relay/actions/runs/52435194197)）：构建并发布 `0.3.0` 多架构镜像。
+  - Android 工作流 **Build Android demo APK** 成功（run [`52435194111`](https://github.com/thedongcc/ha-relay/actions/runs/52435194111)）：`flutter analyze`、22 个测试、签名并发布 [Release app-v1.3.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.3.0)（最新 Release）。资产 `ha-relay-app-debug.apk` 大小 143,430,714 字节，SHA-256 `2ae5f504217af509ca2d252bc0bfd80370fbdd8b83ac9eee4d13bfab35a9c72a`；另附 `.sha256` 文件。
