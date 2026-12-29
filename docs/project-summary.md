@@ -173,6 +173,7 @@ HAOS 加载项 ha_relay_bridge 0.3.0
   - Android run [52444887901](https://github.com/thedongcc/ha-relay/actions/runs/52444887901)，发布 [app-v1.5.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.5.0)（最新 Release），APK 143,705,320 字节，SHA-256 `76ec4403affb879378b0987bda0444b8e0a469aea5429990be445b0a9d2a2ab7`。
   - 加载项 run [52444887898](https://github.com/thedongcc/ha-relay/actions/runs/52444887898)，发布 `ha-relay-bridge:0.3.1` 多架构镜像。
   - 服务器 run [52444887876](https://github.com/thedongcc/ha-relay/actions/runs/52444887876) 测试/镜像/冒烟成功。
+- 加载项 0.3.2（提交 `5fc7cce`，2026-12-29）：移除导致 HA 仓库加载失败的 `watchdog: true` 并新增清单回归测试；加载项 run [52453752932](https://github.com/thedongcc/ha-relay/actions/runs/52453752932) 成功发布 `0.3.2` 镜像，服务器 run [52453752900](https://github.com/thedongcc/ha-relay/actions/runs/52453752900)（27 个 Python 测试）成功。
 
 ### 6.2 尚未验证（需要现场环境）
 
