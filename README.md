@@ -305,3 +305,7 @@ ha-relay-demo/
   - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52444887898`](https://github.com/thedongcc/ha-relay/actions/runs/52444887898)）：发布 `0.3.1` 多架构镜像（心跳超时重连、握手拒绝重试；其无效 `watchdog: true` 配置导致仓库加载失败，已在 `0.3.2` 修复）。
   - 服务器工作流 **Build HA Relay Server** 成功（run [`52444887876`](https://github.com/thedongcc/ha-relay/actions/runs/52444887876)）：因服务器测试文件新增加载项重连测试而触发，测试、镜像与冒烟全部通过。
 - 加载项 0.3.2 修复（提交 `5fc7cce`，2026-12-29）：移除 `config.yaml` 中无效的 `watchdog: true`，加载项工作流 **Build HA Relay Bridge** 成功（run [`52453752932`](https://github.com/thedongcc/ha-relay/actions/runs/52453752932)），重新发布 `ghcr.io/thedongcc/ha-relay-bridge:0.3.2` 与 `latest`；服务器工作流 run [`52453752900`](https://github.com/thedongcc/ha-relay/actions/runs/52453752900)（27 个 Python 测试）也成功。
+- UI 重设计 + 加载项 0.4.0（提交 `fe3bf39`，2026-12-29）：
+  - Android 工作流 **Build Android demo APK** 成功（run [`52457755977`](https://github.com/thedongcc/ha-relay/actions/runs/52457755977)）：`flutter analyze`、31 个测试、签名并发布 [Release app-v1.6.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.6.0)（最新 Release）。资产 `ha-relay-app-debug.apk` 大小 144,856,296 字节，SHA-256 `96d13174dfb3bfd6e88c1961962a5052041a426d1b4fbc88e5b181c6889c5c72`。
+  - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52457755997`](https://github.com/thedongcc/ha-relay/actions/runs/52457755997)）：发布 `0.4.0` 多架构镜像（ingress 侧边栏面板、只读/域白名单权限、在线配置热重载）。
+  - 服务器工作流 **Build HA Relay Server** 成功（run [`52457755802`](https://github.com/thedongcc/ha-relay/actions/runs/52457755802)）：32 个 Python 测试、构建推送 `ghcr.io/thedongcc/ha-relay:2.1.0` 与 `:latest`、容器冒烟通过。
