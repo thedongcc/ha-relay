@@ -168,7 +168,11 @@ HAOS 加载项 ha_relay_bridge 0.3.0
   - 服务器镜像 run [52435194109](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)（测试 + 构建推送 `2.0.0`/`latest` + 容器登录与 overview 冒烟）。
   - 加载项镜像 run [52435194197](https://github.com/thedongcc/ha-relay/actions/runs/52435194197)（`0.3.0` 多架构）。
   - Android run [52435194111](https://github.com/thedongcc/ha-relay/actions/runs/52435194111)，发布 [app-v1.3.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.3.0)，APK 143,430,714 字节，SHA-256 `2ae5f504217af509ca2d252bc0bfd80370fbdd8b83ac9eee4d13bfab35a9c72a`。
-- App 1.4.0（提交 `5da04dd`，2026-12-29）Android run [52441938578](https://github.com/thedongcc/ha-relay/actions/runs/52441938578) 成功，发布 [app-v1.4.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.4.0)（最新 Release），APK 143,701,224 字节，SHA-256 `8f20a7de1a127a0b8bca637398e60c2bd487a810767c28982c496677bf062656`。
+- App 1.4.0（提交 `5da04dd`，2026-12-29）Android run [52441938578](https://github.com/thedongcc/ha-relay/actions/runs/52441938578) 成功，发布 [app-v1.4.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.4.0)，APK 143,701,224 字节，SHA-256 `8f20a7de1a127a0b8bca637398e60c2bd487a810767c28982c496677bf062656`。
+- App 1.5.0 / 加载项 0.3.1（提交 `8dde993`，2026-12-29）三项工作流全部成功：
+  - Android run [52444887901](https://github.com/thedongcc/ha-relay/actions/runs/52444887901)，发布 [app-v1.5.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.5.0)（最新 Release），APK 143,705,320 字节，SHA-256 `76ec4403affb879378b0987bda0444b8e0a469aea5429990be445b0a9d2a2ab7`。
+  - 加载项 run [52444887898](https://github.com/thedongcc/ha-relay/actions/runs/52444887898)，发布 `ha-relay-bridge:0.3.1` 多架构镜像。
+  - 服务器 run [52444887876](https://github.com/thedongcc/ha-relay/actions/runs/52444887876) 测试/镜像/冒烟成功。
 
 ### 6.2 尚未验证（需要现场环境）
 
