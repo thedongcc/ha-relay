@@ -1,9 +1,11 @@
 # HA Relay 项目总结：进度、历史与需求
 
-> 更新日期：2026-12-29（v1.8.0 后更新）
+> 更新日期：2026-12-29（v1.8.1 后更新）
 > 仓库：<https://github.com/thedongcc/ha-relay>
 > 本文依据仓库代码、本地测试结果和此前用户反馈整理；尚未在真实 HAOS、真实 Android 手机、真实 Ubuntu Docker 环境完成实机验收。
-> **2026-12-29 最新状态：服务器 2.2.0、加载项 0.5.0、Android App 1.8.0+10。**
+> **2026-12-29 最新状态：服务器 2.2.0、加载项 0.5.0、Android App 1.8.1+11。**
+>
+> **App 1.8.1 最新修复**：针对用户反馈“组件名称太长被截断看不全”，移除了控制面板顶部设备名、实体卡片标题与 entity_id、设备总览卡片、实体管理弹层标题与列表等所有名称/说明文字的单行限制和省略号，改为完整自动换行；操作失败提示也不再限制 3 行。新增“长实体名和设备名完整换行显示”组件测试，`flutter analyze` 无问题、21 个 Flutter 测试通过；发布 [app-v1.8.1](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.8.1)。此前记录里“超长名称换行显示”的说法与 1.8.0 代码不符，以本次修复为准。
 >
 > **App 1.8.0 最新改动（本节优先于下方历史记录）**：取消独立登录页，打开 App 直接进入底部“面板 / 设备 / 设置”，服务器地址、用户名和明文密码统一在“设置”中填写并保存；在控制面板点“管理实体”搜索/加入/移除实体，每台 HAOS 独立保存所选实体；所有实体默认无需在加载项、服务器或 App 写支持列表。控件自动匹配：灯/开关提供开关，灯支持 0–255 亮度滑块和 −/+（0 发 `light.turn_off`，其余发带 `brightness` 的 `light.turn_on`）；`number`/`input_number` 使用滑块并发送 `value`；`select`/`input_select` 使用下拉选项并发送 `option`；`button` 发 `press`，`scene`/`script` 发 `turn_on`；其他域只读展示。命令失败保留选择，重试复用同一 `request_id`。服务器 2.2.0 对三个带参动作做字段白名单校验，加载项 0.5.0 将收到的 `brightness`/`value`/`option` 转发给 HA Core；旧加载项仍可开关但不支持这些参数。本机 Python 34 个测试、Flutter 20 个测试通过，`flutter analyze` 无问题；GitHub Actions 服务器/加载项/Android 三个工作流均成功（run `52494818815`、`52494818804`、`52494818850`），已发布 [app-v1.8.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.8.0)（APK 144,856,296 字节，SHA-256 `781db0db1a635461b7d7d9aeb0245b6ab34d6d4641411f04de6b13d8cb4e2b95`）。下方 1.7.0 及更早的描述均为历史记录。
 >

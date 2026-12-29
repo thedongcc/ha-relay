@@ -817,8 +817,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                                 Flexible(
                                   child: Text(
                                     device.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 17,
                                       fontWeight: FontWeight.w800,
@@ -837,8 +835,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                             const SizedBox(height: 2),
                             Text(
                               '${device.deviceId} · 最近在线 ${_lastSeenLabel(device.lastSeenAt)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: HaDarkTheme.textSecondary,
@@ -1104,8 +1100,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   children: [
                     Text(
                       title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -1114,8 +1108,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     const SizedBox(height: 2),
                     Text(
                       '${entityDomainLabel(domain)} · ${item.entityId}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 11,
                         color: HaDarkTheme.textSecondary,
@@ -1163,8 +1155,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   Expanded(
                     child: Text(
                       failed.message,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
@@ -1274,8 +1264,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                           children: [
                             Text(
                               device.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
@@ -1284,8 +1272,6 @@ class _HomeShellPageState extends State<HomeShellPage> {
                             const SizedBox(height: 2),
                             Text(
                               device.deviceId,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: HaDarkTheme.textSecondary,
@@ -1658,8 +1644,6 @@ class _EntityManagerSheetState extends State<_EntityManagerSheet> {
                       children: [
                         Text(
                           '${widget.device.name} · 实体管理',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w800,
@@ -1777,8 +1761,6 @@ class _EntityManagerSheetState extends State<_EntityManagerSheet> {
                                   children: [
                                     Text(
                                       defaultEntityTitle(id, entity),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w700,
@@ -1787,8 +1769,6 @@ class _EntityManagerSheetState extends State<_EntityManagerSheet> {
                                     const SizedBox(height: 2),
                                     Text(
                                       '$id · ${entityStateLabel(entity)}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
                                         fontSize: 11,
                                         color: HaDarkTheme.textSecondary,

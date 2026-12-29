@@ -668,4 +668,78 @@ void main() {
     expect(store.connection?.username, 'owner');
     expect(find.textContaining('已缓存实体：0 个'), findsOneWidget);
   });
+
+  testWidgets('长实体名和设备名在面板与管理页完整换行显示，不省略截断', (tester) async {
+    _usePhoneSurface(tester);
+    const longEntityName =
+        '一楼客厅沙发旁边落地阅读灯带超长名称完整显示测试（请勿截断这里的每一个字）';
+    const longDeviceName = '主屋一楼客厅与花园露台联合智能家居控制主机（超长设备名称）';
+    const entityId = 'light.sofa_reading_lamp';
+    final device = const RelayDevice(
+      deviceId: 'ha_001',
+      name: longDeviceName,
+      online: true,
+    );
+    final entities = {
+      'ha_001': const [
+        EntityState(
+          entityId: entityId,
+          state: 'on',
+          attributes: {'friendly_name': longEntityName, 'brightness': 128},
+        ),
+      ],
+    };
+    final fake = _FakeRelayApi(
+      listing: DeviceListing(user: _listing.user, devices: [device]),
+      entities: entities,
+    );
+    final store = MemoryAppStore(
+      connection: _savedConnection,
+      selectedDeviceId: 'ha_001',
+      panelItems: const [
+        PanelItem(
+          id: 1,
+          deviceId: 'ha_001',
+          entityId: entityId,
+          title: '旧标题',
+        ),
+      ],
+      snapshot: CachedSnapshot(
+        devices: [device],
+        entities: entities,
+      ),
+      lastSyncedAt: DateTime(2026, 12, 29, 12, 0, 0),
+    );
+
+    void expectFullName(String text) {
+      final texts = tester.widgetList<Text>(find.text(text)).toList();
+      expect(texts, isNotEmpty, reason: '应显示完整名称：$text');
+      for (final widget in texts) {
+        expect(widget.maxLines, isNull);
+        expect(widget.overflow, isNot(TextOverflow.ellipsis));
+      }
+      expect(tester.takeException(), isNull);
+    }
+
+    await tester.pumpWidget(
+      RelayApp(
+        store: store,
+        apiFactory: (_) => fake,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expectFullName(longEntityName);
+    expectFullName(longDeviceName);
+
+    await tester.tap(find.byKey(const ValueKey('manage-entities-button')));
+    await tester.pumpAndSettle();
+    expectFullName(longEntityName);
+    expectFullName('$longDeviceName · 实体管理');
+
+    await tester.tap(find.byKey(const ValueKey('manager-close-button')));
+    await tester.pumpAndSettle();
+    await _tapNav(tester, '设备');
+    expectFullName(longDeviceName);
+  });
 }

@@ -9,7 +9,7 @@
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`
-- **当前版本**：服务器 `2.2.0`、加载项 `0.5.0`、Android App `1.8.0+10`
+- **当前版本**：服务器 `2.2.0`、加载项 `0.5.0`、Android App `1.8.1+11`
 - **项目进度与需求历史**：[docs/project-summary.md](docs/project-summary.md)；初版方案见 [docs/solution.md](docs/solution.md)（部分设计已被简化版取代）
 
 ![HA Relay 服务器网页监控台](docs/images/dashboard.png)
@@ -27,6 +27,7 @@
 | 每次都要重新输入地址和密码、没有记忆 | 登录信息（服务器地址、用户名、密码、会话）保存在本机私有 SQLite 数据库；启动直接显示缓存面板，并在后台自动登录刷新会话；首次使用在设置里保存一次即可 |
 | 一直自动同步设备状态 | **手动同步**：点控制面板的“立即同步”按钮才拉取设备在线状态与全部实体，并保存到本地；重启直接显示本地缓存和上次同步时间 |
 | 看不出 HAOS 在不在线 | 控制面板显示当前 HAOS 在线/离线状态，顶部可切换多台设备；离线设备的控件自动禁用；“设备”页汇总总数与在线数 |
+| 实体名称太长被省略号截断 | 控制面板、设备列表和实体管理弹层中的设备名、实体名称、entity_id 与错误信息均完整换行显示，不再限制行数或使用省略号 |
 | 两边 UI 太丑 | **Flutter App** 采用 Material 3 深色 HA 风格、卡片化控件与底部导航；**服务器监控台**用 **Tailwind CSS 4** 本地编译 CSS（不引用 CDN，离线可用），显示统计卡片、设备在线状态与筛选搜索 |
 | HAOS 侧边栏/权限/配置 | 加载项启用 **ingress 侧边栏面板**（`ingress: true`、`ingress_port: 8099`、`panel_title: HA Relay`、`panel_admin: true` 仅管理员可见）；面板可查看中继连接状态/设备 ID/错误信息，并直接配置 `relay_url`、`device_name`、**只读模式 `read_only`**、**允许的实体域 `allowed_domains`**（留空=全部）；保存后写入 `/data/options.json`、尝试经 Supervisor API 持久化并**立即重连生效**，无需重启加载项 |
 
@@ -140,7 +141,7 @@ flutter build apk --debug --dart-define=RELAY_BASE_URL=192.168.1.10:8080
 # 服务器 + 加载项 + 监控台：34 个测试
 cd server && python -m unittest discover -s tests -v
 
-# Flutter：静态检查 + 20 个测试
+# Flutter：静态检查 + 21 个测试
 cd app && flutter analyze && flutter test
 ```
 
@@ -273,10 +274,10 @@ ha-relay-demo/
 │   ├── ingress.py / runtime.py / panel.html   侧边栏 HTTP 服务、运行时热重载与权限控制
 │   ├── Dockerfile / requirements.txt
 │   └── README.md / CHANGELOG.md
-├── app/                             Flutter Android App（版本 1.8.0+10）
+├── app/                             Flutter Android App（版本 1.8.1+11）
 │   ├── lib/                         main / relay_app / devices_page / relay_api / models / store / sqlite_store
 │   ├── android/                     INTERNET 权限、允许明文 HTTP 的网络安全配置
-│   └── test/                        API 与组件测试（20 个）
+│   └── test/                        API 与组件测试（21 个）
 ├── docs/
 │   ├── project-summary.md           进度、历史与需求总结
 │   └── solution.md                  初版方案与路线（部分内容已被简化版取代）
@@ -297,7 +298,7 @@ ha-relay-demo/
 ## 验证记录
 
 - 本机 Python：`cd server && python -m unittest discover -s tests -v` → **34 个测试通过**；覆盖账号登录、会话校验、设备自动注册、`states.list`、服务动作与 `brightness` / `value` / `option` 参数校验、未知/离线/超时、幂等与 TTL、连接替换、心跳超时、hello 拒绝与旧数据库迁移、加载项配置/URL 归一化、加载项心跳与重连、真实加载项代码 + 假 HA API 的端到端参数转发、网页监控台页面与会话鉴权等。
-- 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **20 个测试通过**；覆盖裸地址补全、直接进入控制面板、设置中的明文输入框与保存连接、自动登录/缓存恢复、按 HAOS 管理实体、灯光亮度、数值滑块、下拉选项、按钮/场景操作、失败重试复用 `request_id`、在线/离线指示、手动同步与缓存等。
+- 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **21 个测试通过**；覆盖裸地址补全、直接进入控制面板、设置中的明文输入框与保存连接、自动登录/缓存恢复、按 HAOS 管理实体、灯光亮度、数值滑块、下拉选项、按钮/场景操作、失败重试复用 `request_id`、在线/离线指示、手动同步与缓存、超长实体名和设备名完整换行显示等。
 - 简化版 CI（提交 `bfb64bd`，2026-12-29）：
   - 服务器镜像工作流 **Build HA Relay Server** 成功（run [`52435194109`](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)）：Python 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:2.0.0` 与 `:latest`、容器内登录 + `overview` 冒烟测试。
   - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52435194197`](https://github.com/thedongcc/ha-relay/actions/runs/52435194197)）：构建并发布 `0.3.0` 多架构镜像。
