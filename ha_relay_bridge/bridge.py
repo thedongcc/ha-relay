@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import threading
 from collections.abc import Callable, Mapping
@@ -277,7 +278,16 @@ class RelayBridge:
             return
         try:
             action = request.get("action")
-            data = await self._execute(action, request.get("entity_id"))
+            service_data = {
+                key: request[key]
+                for key in ("brightness", "value", "option")
+                if key in request
+            }
+            data = await self._execute(
+                action,
+                request.get("entity_id"),
+                service_data=service_data or None,
+            )
             if action == STATES_LIST_ACTION and isinstance(data, Mapping):
                 entities = data.get("entities")
                 if isinstance(entities, list):
@@ -317,7 +327,13 @@ class RelayBridge:
         allowed = self.settings.allowed_domains
         return not allowed or entity_id.split(".", 1)[0] in allowed
 
-    async def _execute(self, action: Any, entity_id: Any) -> dict[str, Any]:
+    async def _execute(
+        self,
+        action: Any,
+        entity_id: Any,
+        *,
+        service_data: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if not isinstance(action, str):
             raise BridgeRequestError("action_not_allowed", "动作格式不正确")
         if action == STATES_LIST_ACTION:
@@ -363,6 +379,61 @@ class RelayBridge:
                 "该动作不在加载项允许的域列表中（allowed_domains）",
             )
 
-        await self._ha.call_service(action, entity_id)
+        payload: dict[str, Any] = {}
+        if service_data is not None:
+            if not isinstance(service_data, Mapping):
+                raise BridgeRequestError(
+                    "unsupported_parameter", "服务参数格式不正确"
+                )
+            unknown = set(service_data) - {"brightness", "value", "option"}
+            if unknown:
+                raise BridgeRequestError(
+                    "unsupported_parameter", "包含不支持的服务参数"
+                )
+            if "brightness" in service_data:
+                brightness = service_data["brightness"]
+                if action != "light.turn_on" or (
+                    isinstance(brightness, bool)
+                    or not isinstance(brightness, int)
+                    or not 1 <= brightness <= 255
+                ):
+                    raise BridgeRequestError(
+                        "invalid_brightness",
+                        "brightness 仅适用于 light.turn_on，且必须是 1-255 的整数",
+                    )
+                payload["brightness"] = brightness
+            if "value" in service_data:
+                value = service_data["value"]
+                if action not in (
+                    "number.set_value",
+                    "input_number.set_value",
+                ) or (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or abs(value) > 1_000_000
+                ):
+                    raise BridgeRequestError(
+                        "invalid_value",
+                        "value 仅适用于 number/input_number 的 set_value，且必须是有限数值",
+                    )
+                payload["value"] = value
+            if "option" in service_data:
+                option = service_data["option"]
+                if action not in (
+                    "select.select_option",
+                    "input_select.select_option",
+                ) or (
+                    not isinstance(option, str)
+                    or not option.strip()
+                    or len(option) > 255
+                ):
+                    raise BridgeRequestError(
+                        "invalid_option",
+                        "option 仅适用于 select/input_select 的 select_option，且必须是非空字符串",
+                    )
+                payload["option"] = option
+
+        await self._ha.call_service(action, entity_id, extra_data=payload)
         # Read back instead of trusting a possibly empty service response.
         return await self._ha.get_state(entity_id)

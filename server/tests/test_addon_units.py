@@ -29,7 +29,7 @@ from ha_relay_bridge.runtime import BridgeRuntime  # noqa: E402
 
 class StubHAClient:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple] = []
 
     async def get_state(self, entity_id: str) -> dict:
         return normalize_state({"entity_id": entity_id, "state": "on"})
@@ -43,8 +43,12 @@ class StubHAClient:
             "count": 2,
         }
 
-    async def call_service(self, action: str, entity_id: str) -> None:
-        self.calls.append((action, entity_id))
+    async def call_service(
+        self, action: str, entity_id: str, *, extra_data: dict | None = None
+    ) -> None:
+        self.calls.append(
+            (action, entity_id, dict(extra_data)) if extra_data else (action, entity_id)
+        )
 
 
 class AddonManifestTests(unittest.TestCase):
@@ -350,6 +354,60 @@ class BridgeExecuteTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(BridgeRequestError):
             await self.bridge._execute("light.turn_on", None)
         self.assertEqual(self.ha.calls, [])
+
+    async def test_execute_forwards_validated_service_data(self) -> None:
+        await self.bridge._execute(
+            "light.turn_on", "light.a", service_data={"brightness": 128}
+        )
+        self.assertEqual(
+            self.ha.calls[-1], ("light.turn_on", "light.a", {"brightness": 128})
+        )
+        await self.bridge._execute(
+            "number.set_value", "number.level", service_data={"value": 42.5}
+        )
+        self.assertEqual(
+            self.ha.calls[-1], ("number.set_value", "number.level", {"value": 42.5})
+        )
+        await self.bridge._execute(
+            "input_select.select_option",
+            "input_select.mode",
+            service_data={"option": "sleep"},
+        )
+        self.assertEqual(
+            self.ha.calls[-1],
+            ("input_select.select_option", "input_select.mode", {"option": "sleep"}),
+        )
+
+        invalid = [
+            ("switch.turn_on", "light.a", {"brightness": 1}, "invalid_brightness"),
+            ("light.turn_on", "light.a", {"brightness": 0}, "invalid_brightness"),
+            ("light.turn_on", "light.a", {"brightness": True}, "invalid_brightness"),
+            ("light.turn_on", "light.a", {"brightness": 256}, "invalid_brightness"),
+            ("number.set_value", "number.level", {"value": True}, "invalid_value"),
+            (
+                "select.select_option",
+                "select.mode",
+                {"option": ""},
+                "invalid_option",
+            ),
+            ("light.turn_on", "light.a", {"option": "x"}, "invalid_option"),
+            ("light.turn_on", "light.a", {"unknown": 1}, "unsupported_parameter"),
+        ]
+        for action, entity_id, service_data, code in invalid:
+            with self.subTest(action=action, service_data=service_data):
+                with self.assertRaises(BridgeRequestError) as caught:
+                    await self.bridge._execute(
+                        action, entity_id, service_data=service_data
+                    )
+                self.assertEqual(caught.exception.code, code)
+        with self.assertRaises(BridgeRequestError) as caught:
+            await self.bridge._execute(
+                "light.turn_on",
+                "light.a",
+                service_data=[("brightness", 128)],  # type: ignore[arg-type]
+            )
+        self.assertEqual(caught.exception.code, "unsupported_parameter")
+        self.assertEqual(len(self.ha.calls), 3)
 
     async def test_read_only_and_allowed_domains_permissions(self) -> None:
         ha = StubHAClient()

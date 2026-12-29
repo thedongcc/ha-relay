@@ -62,13 +62,20 @@ def default_response_data(request: dict[str, Any]) -> dict[str, Any]:
     if action == "states.list":
         return {"entities": [dict(item) for item in DEFAULT_LIST_ENTITIES], "count": 3}
     if action in ("light.turn_on", "switch.turn_on", "fan.turn_on", "homeassistant.turn_on"):
-        return state_data(entity_id, "on", {"friendly_name": "演示设备"})
+        attributes = {"friendly_name": "演示设备"}
+        if action == "light.turn_on" and isinstance(request.get("brightness"), int):
+            attributes["brightness"] = request["brightness"]
+        return state_data(entity_id, "on", attributes)
     if action in ("light.turn_off", "switch.turn_off", "fan.turn_off", "homeassistant.turn_off"):
         return state_data(entity_id, "off", {"friendly_name": "演示设备"})
     if entity_id.startswith("sensor."):
         return state_data(
             entity_id, "23.5", {"unit_of_measurement": "°C", "friendly_name": "演示温度"}
         )
+    if action in ("number.set_value", "input_number.set_value") and "value" in request:
+        return state_data(entity_id, str(request["value"]), {"friendly_name": "演示设备"})
+    if action in ("select.select_option", "input_select.select_option") and "option" in request:
+        return state_data(entity_id, str(request["option"]), {"friendly_name": "演示设备"})
     return state_data(entity_id, "on", {"friendly_name": "演示设备"})
 
 

@@ -305,6 +305,84 @@ void main() {
       expect(captured.isRetryable, isTrue);
     });
 
+    test('execute serializes optional control parameters only when present', () async {
+      final requests = <http.Request>[];
+      final client = RelayApiClient(
+        baseUrl: 'https://relay.example.com',
+        token: 'demo-token',
+        client: MockClient((request) async {
+          requests.add(request);
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final attributes = <String, dynamic>{'friendly_name': '测试实体'};
+          if (body.containsKey('brightness')) {
+            attributes['brightness'] = body['brightness'];
+          }
+          final state = body.containsKey('option')
+              ? body['option']
+              : body.containsKey('value')
+              ? body['value'].toString()
+              : 'on';
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'request_id': body['request_id'],
+              'data': {
+                'entity_id': body['entity_id'],
+                'state': state,
+                'attributes': attributes,
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      final light = await client.execute(
+        deviceId: 'ha_001',
+        action: 'light.turn_on',
+        entityId: 'light.kitchen',
+        brightness: 128,
+        requestId: 'req-light',
+      );
+      final number = await client.execute(
+        deviceId: 'ha_001',
+        action: 'number.set_value',
+        entityId: 'number.demo_level',
+        value: 37.5,
+        requestId: 'req-number',
+      );
+      final select = await client.execute(
+        deviceId: 'ha_001',
+        action: 'select.select_option',
+        entityId: 'select.demo_mode',
+        option: 'sleep',
+        requestId: 'req-select',
+      );
+
+      expect(jsonDecode(requests[0].body), {
+        'request_id': 'req-light',
+        'action': 'light.turn_on',
+        'entity_id': 'light.kitchen',
+        'brightness': 128,
+      });
+      expect(jsonDecode(requests[1].body), {
+        'request_id': 'req-number',
+        'action': 'number.set_value',
+        'entity_id': 'number.demo_level',
+        'value': 37.5,
+      });
+      expect(jsonDecode(requests[2].body), {
+        'request_id': 'req-select',
+        'action': 'select.select_option',
+        'entity_id': 'select.demo_mode',
+        'option': 'sleep',
+      });
+      expect(light.brightness, 128);
+      expect(number.numericValue, 37.5);
+      expect(select.currentOption, 'sleep');
+    });
+
     test(
       'falls back to the outgoing request id when error body is absent',
       () async {
@@ -412,6 +490,53 @@ void main() {
         expect(id, matches(RegExp(r'^[0-9a-f]{32}$')));
       }
       expect(ids.toSet(), hasLength(100));
+    });
+
+    test('infers control kinds and attribute helpers for supported domains', () {
+      expect(inferControlKind('light.kitchen'), ControlKind.toggle);
+      expect(inferControlKind('switch.plug'), ControlKind.toggle);
+      expect(inferControlKind('button.scene'), ControlKind.button);
+      expect(inferControlKind('scene.movie'), ControlKind.button);
+      expect(inferControlKind('script.welcome'), ControlKind.button);
+      expect(inferControlKind('number.level'), ControlKind.number);
+      expect(inferControlKind('input_number.level'), ControlKind.number);
+      expect(inferControlKind('select.mode'), ControlKind.select);
+      expect(inferControlKind('input_select.mode'), ControlKind.select);
+      expect(inferControlKind('sensor.temperature'), ControlKind.status);
+
+      const light = EntityState(
+        entityId: 'light.kitchen',
+        state: 'on',
+        attributes: {'brightness': 102},
+      );
+      expect(light.brightness, 102);
+      expect(
+        const EntityState(entityId: 'light.off', state: 'off', attributes: {}).brightness,
+        isNull,
+      );
+      expect(
+        light.isUnavailable,
+        isFalse,
+      );
+      expect(
+        const EntityState(entityId: 'light.x', state: 'unavailable', attributes: {}).isUnavailable,
+        isTrue,
+      );
+      const number = EntityState(
+        entityId: 'number.level',
+        state: '42.5',
+        attributes: {'min': 0, 'max': 100, 'step': 0.5},
+      );
+      expect(number.numericValue, 42.5);
+      expect(number.numericAttribute('max'), 100);
+      expect(number.numericAttribute('step'), 0.5);
+      const select = EntityState(
+        entityId: 'select.mode',
+        state: 'normal',
+        attributes: {'options': ['normal', 'sleep']},
+      );
+      expect(select.currentOption, 'normal');
+      expect(select.options, ['normal', 'sleep']);
     });
   });
 }

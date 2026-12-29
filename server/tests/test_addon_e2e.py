@@ -52,8 +52,18 @@ class FakeHomeAssistant:
                 "23.5",
                 {"friendly_name": "室内温度", "unit_of_measurement": "°C", "unused_blob": "x" * 50},
             ),
+            "number.demo_level": _state_record(
+                "number.demo_level",
+                "50",
+                {"friendly_name": "亮度步进", "min": 0, "max": 100, "step": 1},
+            ),
+            "select.demo_mode": _state_record(
+                "select.demo_mode",
+                "normal",
+                {"friendly_name": "场景模式", "options": ["normal", "sleep"]},
+            ),
         }
-        self.service_calls: list[dict[str, str]] = []
+        self.service_calls: list[dict[str, Any]] = []
         self.auth_ok_count = 0
         self.auth_failures = 0
         app = web.Application(middlewares=[self._auth_middleware])
@@ -96,10 +106,20 @@ class FakeHomeAssistant:
             state = "off"
         elif service == "toggle":
             state = "off" if state == "on" else "on"
+        elif service == "set_value" and domain in ("number", "input_number"):
+            state = str(body["value"])
+            self.states[entity_id]["attributes"]["value"] = body["value"]
+        elif service == "select_option" and domain in ("select", "input_select"):
+            state = str(body["option"])
+            self.states[entity_id]["attributes"]["current_option"] = body["option"]
+        if domain == "light" and isinstance(body.get("brightness"), int):
+            self.states[entity_id]["attributes"]["brightness"] = body["brightness"]
         self.states[entity_id]["state"] = state
-        self.service_calls.append(
-            {"domain": domain, "service": service, "entity_id": entity_id}
-        )
+        call = {"domain": domain, "service": service, "entity_id": entity_id}
+        for key in ("brightness", "value", "option"):
+            if key in body:
+                call[key] = body[key]
+        self.service_calls.append(call)
         return web.json_response([self.states[entity_id]])
 
 
@@ -153,7 +173,7 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
                 {"request_id": "req-e2e-list-0001", "action": "states.list"}
             )
             self.assertEqual(status, 200, data)
-            self.assertEqual(data["data"]["count"], 4)
+            self.assertEqual(data["data"]["count"], 6)
             by_id = {item["entity_id"]: item for item in data["data"]["entities"]}
             self.assertEqual(set(by_id), set(self.fake_ha.states))
             self.assertEqual(by_id["sensor.demo_temperature"]["state"], "23.5")
@@ -205,6 +225,48 @@ class AddonEndToEndTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
                     )
 
             self.assertEqual(len(self.fake_ha.service_calls), 6)
+
+            # Light brightness, number values and select options travel through
+            # the same relay/add-on path as plain on/off service calls.
+            extended_cases = [
+                (
+                    "req-e2e-brightness-0001",
+                    "light.turn_on",
+                    "light.demo_kitchen",
+                    {"brightness": 96},
+                ),
+                (
+                    "req-e2e-number-0001",
+                    "number.set_value",
+                    "number.demo_level",
+                    {"value": 75},
+                ),
+                (
+                    "req-e2e-select-0001",
+                    "select.select_option",
+                    "select.demo_mode",
+                    {"option": "sleep"},
+                ),
+            ]
+            for request_id, action, entity_id, extra in extended_cases:
+                with self.subTest(action=action):
+                    status, data = await self.post(
+                        {
+                            "request_id": request_id,
+                            "action": action,
+                            "entity_id": entity_id,
+                            **extra,
+                        }
+                    )
+                    self.assertEqual(status, 200, data)
+                    self.assertEqual(data["data"]["entity_id"], entity_id)
+                    self.assertEqual(self.fake_ha.service_calls[-1]["entity_id"], entity_id)
+                    for key, value in extra.items():
+                        self.assertEqual(self.fake_ha.service_calls[-1][key], value)
+            self.assertEqual(self.fake_ha.states["light.demo_kitchen"]["attributes"]["brightness"], 96)
+            self.assertEqual(self.fake_ha.states["number.demo_level"]["state"], "75")
+            self.assertEqual(self.fake_ha.states["select.demo_mode"]["state"], "sleep")
+            self.assertEqual(len(self.fake_ha.service_calls), 9)
 
             # Several concurrent REST calls share one WebSocket and each gets
             # back its own request_id/result.

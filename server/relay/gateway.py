@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -50,6 +51,7 @@ class CommandGateway:
         request_id = parsed["request_id"]
         action = parsed["action"]
         entity_id = parsed["entity_id"]
+        params = parsed.get("params", {})
 
         now = time.monotonic()
         self._prune_cache(now)
@@ -82,6 +84,7 @@ class CommandGateway:
                     action=action,
                     entity_id=entity_id,
                     timeout_s=self._settings.request_timeout_s,
+                    params=params,
                 )
             except DeviceOfflineError as exc:
                 raise ApiError(
@@ -138,7 +141,76 @@ class CommandGateway:
                 422, "invalid_entity_id", "entity_id 格式不正确", request_id=request_id
             ) from exc
 
-        return {"request_id": request_id, "action": action, "entity_id": entity_id}
+        params: dict[str, Any] = {}
+        if "brightness" in body:
+            brightness = body["brightness"]
+            if action != "light.turn_on":
+                raise ApiError(
+                    422,
+                    "unsupported_parameter",
+                    "brightness 仅适用于 light.turn_on",
+                    request_id=request_id,
+                )
+            if (
+                isinstance(brightness, bool)
+                or not isinstance(brightness, int)
+                or not 1 <= brightness <= 255
+            ):
+                raise ApiError(
+                    422,
+                    "invalid_brightness",
+                    "brightness 必须是 1 到 255 之间的整数",
+                    request_id=request_id,
+                ) from None
+            params["brightness"] = brightness
+
+        if "value" in body:
+            value = body["value"]
+            if action not in ("number.set_value", "input_number.set_value"):
+                raise ApiError(
+                    422,
+                    "unsupported_parameter",
+                    "value 仅适用于 number.set_value 或 input_number.set_value",
+                    request_id=request_id,
+                )
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or abs(value) > 1_000_000
+            ):
+                raise ApiError(
+                    422,
+                    "invalid_value",
+                    "value 必须是有限数值",
+                    request_id=request_id,
+                ) from None
+            params["value"] = value
+
+        if "option" in body:
+            option = body["option"]
+            if action not in ("select.select_option", "input_select.select_option"):
+                raise ApiError(
+                    422,
+                    "unsupported_parameter",
+                    "option 仅适用于 select.select_option 或 input_select.select_option",
+                    request_id=request_id,
+                )
+            if not isinstance(option, str) or not option.strip() or len(option) > 255:
+                raise ApiError(
+                    422,
+                    "invalid_option",
+                    "option 必须是长度不超过 255 的非空字符串",
+                    request_id=request_id,
+                ) from None
+            params["option"] = option
+
+        return {
+            "request_id": request_id,
+            "action": action,
+            "entity_id": entity_id,
+            "params": params,
+        }
 
     def _interpret_response(
         self, response: Any, request_id: str, action: str

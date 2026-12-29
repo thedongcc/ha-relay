@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -78,6 +79,7 @@ class Hub:
         action: str,
         entity_id: str | None,
         timeout_s: float,
+        params: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send one request to a device and await its correlated response."""
 
@@ -101,6 +103,8 @@ class Hub:
         }
         if entity_id is not None:
             payload["entity_id"] = entity_id
+        if params:
+            payload.update(params)
 
         try:
             async with session.send_lock:

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- Added optional `params` forwarding for richer entity controls:
+  - `light.turn_on` accepts a validated `brightness` integer (1–255), for
+    dimming lights from the Android app;
+  - `number.set_value` / `input_number.set_value` accept `value`;
+  - `select.select_option` / `input_select.select_option` accept `option`.
+- Unknown, missing, mismatched or out-of-range parameters are rejected before
+  calling Home Assistant; existing parameterless actions keep working.
+- Requires relay server 2.2.0 or newer for the new command body fields.
+
 ## 0.4.0
 
 - Added a built-in management panel shown in the Home Assistant sidebar via

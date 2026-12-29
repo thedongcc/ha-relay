@@ -98,12 +98,21 @@ class HAClient:
         entities = [_compact_state(item) for item in payload]
         return {"entities": entities, "count": len(entities)}
 
-    async def call_service(self, action: str, entity_id: str) -> None:
+    async def call_service(
+        self,
+        action: str,
+        entity_id: str,
+        *,
+        extra_data: Mapping[str, Any] | None = None,
+    ) -> None:
         domain, service = action.split(".", 1)
+        payload: dict[str, Any] = {"entity_id": entity_id}
+        if extra_data:
+            payload.update(extra_data)
         await self._request(
             "POST",
             f"/services/{quote(domain, safe='')}/{quote(service, safe='')}",
-            {"entity_id": entity_id},
+            payload,
         )
 
     async def _request(

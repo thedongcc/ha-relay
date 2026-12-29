@@ -1,6 +1,6 @@
 # 方案总结、目标与实施路线
 
-> **历史文档说明（2026-12-29 更新）**：本文记录的是初版受控白名单方案，其中“用户 token / 设备 token / 管理员 token / allowed_entities 白名单 / WSS”等设计已在简化版（服务器 2.0.0、加载项 0.3.0、App 1.3.0）中改为“服务器地址 + 用户名密码、设备自动注册、全部实体、默认 HTTP”。当前实现请以 [README](../README.md) 和 [project-summary.md](project-summary.md) 为准。
+> **历史文档说明（2026-12-29 最新更新）**：本文记录的是初版受控白名单方案，其中“用户 token / 设备 token / 管理员 token / allowed_entities 白名单 / WSS”等设计已在简化版中改为“服务器地址 + 用户名密码、设备自动注册、全部实体、默认 HTTP”。**当前版本为服务器 2.2.0、加载项 0.5.0、Android App 1.8.0+10**：App 取消独立登录页，直接在控制面板里管理全部实体并自动匹配开关、亮度、数值、下拉选项、按钮/场景/脚本；具体操作与部署请看 [README](../README.md)，进度与需求请看 [project-summary.md](project-summary.md)。
 
 ## 1. 结论
 

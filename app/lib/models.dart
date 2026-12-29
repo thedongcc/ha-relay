@@ -12,8 +12,12 @@ const Set<String> kToggleDomains = {
   'humidifier',
 };
 
+const Set<String> kButtonDomains = {'button', 'scene', 'script'};
+const Set<String> kNumberDomains = {'number', 'input_number'};
+const Set<String> kSelectDomains = {'select', 'input_select'};
+
 /// Automatically inferred widget capability for an entity on the panel.
-enum ControlKind { toggle, status }
+enum ControlKind { toggle, button, number, select, status }
 
 String entityDomain(String entityId) {
   final dot = entityId.indexOf('.');
@@ -25,8 +29,14 @@ bool isToggleEntity(String entityId) =>
 
 /// Automatically matches an entity to either a switch control or status display
 /// based on its Home Assistant domain, removing the need for manual choice.
-ControlKind inferControlKind(String entityId) =>
-    isToggleEntity(entityId) ? ControlKind.toggle : ControlKind.status;
+ControlKind inferControlKind(String entityId) {
+  final domain = entityDomain(entityId);
+  if (kToggleDomains.contains(domain)) return ControlKind.toggle;
+  if (kButtonDomains.contains(domain)) return ControlKind.button;
+  if (kNumberDomains.contains(domain)) return ControlKind.number;
+  if (kSelectDomains.contains(domain)) return ControlKind.select;
+  return ControlKind.status;
+}
 
 String entityDomainLabel(String domain) {
   switch (domain) {
@@ -42,6 +52,18 @@ String entityDomainLabel(String domain) {
       return '自动化';
     case 'humidifier':
       return '加湿器';
+    case 'button':
+      return '按钮';
+    case 'scene':
+      return '场景';
+    case 'script':
+      return '脚本';
+    case 'number':
+    case 'input_number':
+      return '数值';
+    case 'select':
+    case 'input_select':
+      return '选项';
     case 'sensor':
       return '传感器';
     case 'binary_sensor':
@@ -99,6 +121,18 @@ IconData domainIcon(String domain) {
       return Icons.auto_awesome_outlined;
     case 'humidifier':
       return Icons.water_drop_outlined;
+    case 'button':
+      return Icons.touch_app_outlined;
+    case 'scene':
+      return Icons.auto_awesome_mosaic_outlined;
+    case 'script':
+      return Icons.play_circle_outline_rounded;
+    case 'number':
+    case 'input_number':
+      return Icons.linear_scale_rounded;
+    case 'select':
+    case 'input_select':
+      return Icons.list_alt_rounded;
     case 'sensor':
     case 'binary_sensor':
       return Icons.sensors_rounded;
@@ -273,6 +307,35 @@ class EntityState {
   final String? lastUpdated;
 
   bool get isOn => state == 'on';
+
+  bool get isUnavailable => state == 'unavailable' || state == 'unknown';
+
+  int? get brightness {
+    final value = attributes['brightness'];
+    if (value is num) return value.round().clamp(0, 255).toInt();
+    return null;
+  }
+
+  double? get numericValue => double.tryParse(state);
+
+  double? numericAttribute(String key) {
+    final value = attributes[key];
+    return value is num ? value.toDouble() : null;
+  }
+
+  String? get currentOption {
+    final value = attributes['current_option'];
+    if (value is String && value.isNotEmpty) return value;
+    return state.isEmpty || isUnavailable ? null : state;
+  }
+
+  List<String> get options {
+    final value = attributes['options'];
+    if (value is List) {
+      return value.whereType<String>().where((item) => item.isNotEmpty).toList();
+    }
+    return const [];
+  }
 
   String? get friendlyName {
     final value = attributes['friendly_name'];

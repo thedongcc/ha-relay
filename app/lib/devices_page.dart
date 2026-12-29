@@ -7,660 +7,684 @@ import 'relay_api.dart';
 import 'relay_app.dart';
 import 'store.dart';
 
+/// A command that can be retried without changing its meaning. We always send
+/// absolute on/off/brightness/value/option commands, never relative toggles.
+class _PendingCommand {
+  _PendingCommand({
+    required this.deviceId,
+    required this.action,
+    required this.entityId,
+    this.brightness,
+    this.value,
+    this.option,
+    String? requestId,
+  }) : requestId = requestId ?? generateRequestId();
+
+  final String deviceId;
+  final String action;
+  final String entityId;
+  final int? brightness;
+  final num? value;
+  final String? option;
+  final String requestId;
+}
+
+class _FailedCommand {
+  const _FailedCommand({required this.command, required this.message});
+
+  final _PendingCommand command;
+  final String message;
+}
+
 class HomeShellPage extends StatefulWidget {
   const HomeShellPage({
     super.key,
-    required this.api,
     required this.store,
-    required this.initialListing,
+    required this.apiFactory,
+    required this.initialBaseUrl,
+    required this.initialUsername,
+    required this.initialPassword,
   });
 
-  final RelayApiClient api;
   final AppStore store;
-  final DeviceListing initialListing;
+  final RelayApiFactory apiFactory;
+  final String initialBaseUrl;
+  final String initialUsername;
+  final String initialPassword;
 
   @override
   State<HomeShellPage> createState() => _HomeShellPageState();
 }
 
-class _FailedCommand {
-  const _FailedCommand({
-    required this.deviceId,
-    required this.action,
-    required this.entityId,
-    required this.requestId,
-    required this.message,
-  });
-
-  final String deviceId;
-  final String action;
-  final String entityId;
-  final String requestId;
-  final String message;
-}
-
 class _HomeShellPageState extends State<HomeShellPage> {
-  late RelayUser _user;
-  late List<RelayDevice> _devices;
-  final Map<String, EntityState> _states = {};
-  final Map<String, List<String>> _entityIds = {};
-  final Set<String> _loadedDevices = {};
-  final Set<String> _busyEntities = {};
+  final TextEditingController _baseUrlController = TextEditingController();
+  final TextEditingController _usernameController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _panelSearchController = TextEditingController();
-  final TextEditingController _librarySearchController = TextEditingController();
 
+  RelayApiClient? _api;
+  List<RelayDevice> _devices = [];
+  Map<String, List<EntityState>> _entities = {};
   List<PanelItem> _panelItems = [];
+  Set<String> _busyEntities = {};
+  Map<String, _FailedCommand> _failedCommands = {};
   String? _selectedDeviceId;
   String? _domainFilter;
   String _panelQuery = '';
-  String _libraryQuery = '';
-  int _tabIndex = 0;
-
-  DateTime? _lastSyncedAt;
-  bool _syncing = false;
+  String? _configuredBase;
+  String? _configuredUsername;
+  String? _authName;
+  String? _error;
   String? _syncError;
-  _FailedCommand? _lastFailed;
-
-  RelayApiClient get _api => widget.api;
-  AppStore get _store => widget.store;
-
-  String _stateKey(String deviceId, String entityId) => '$deviceId|$entityId';
-
-  int get _onlineCount => _devices.where((d) => d.online).length;
-
-  RelayDevice? get _currentDevice {
-    if (_devices.isEmpty) {
-      return null;
-    }
-    if (_selectedDeviceId != null) {
-      for (final d in _devices) {
-        if (d.deviceId == _selectedDeviceId) {
-          return d;
-        }
-      }
-    }
-    return _devices.first;
-  }
+  DateTime? _lastSyncedAt;
+  bool _loading = true;
+  bool _connecting = false;
+  bool _connected = false;
+  bool _syncing = false;
+  int _tabIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    _user = widget.initialListing.user;
-    _devices = widget.initialListing.devices;
-    _selectedDeviceId = _devices.isNotEmpty ? _devices.first.deviceId : null;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        unawaited(_bootstrap());
-      }
-    });
+    _baseUrlController.text = widget.initialBaseUrl;
+    _usernameController.text = widget.initialUsername;
+    _passwordController.text = widget.initialPassword;
+    _bootstrap();
   }
 
   @override
   void dispose() {
+    _api?.close();
+    _baseUrlController.dispose();
+    _usernameController.dispose();
+    _passwordController.dispose();
     _panelSearchController.dispose();
-    _librarySearchController.dispose();
     super.dispose();
   }
 
+  RelayDevice? get _selectedDevice {
+    for (final device in _devices) {
+      if (device.deviceId == _selectedDeviceId) return device;
+    }
+    return null;
+  }
+
+  String _key(String deviceId, String entityId) => '$deviceId|$entityId';
+
+  String _lastSyncedLabel(DateTime? time) {
+    if (time == null) return '尚未同步';
+    final local = time.toLocal();
+    return '${_two(local.hour)}:${_two(local.minute)}:${_two(local.second)}';
+  }
+
+  String _lastSeenLabel(String? iso) {
+    if (iso == null || iso.trim().isEmpty) return '从未上报';
+    final time = DateTime.tryParse(iso)?.toLocal();
+    if (time == null) return '未知';
+    final diff = DateTime.now().difference(time);
+    if (diff.isNegative || diff.inSeconds < 60) return '刚刚';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} 分钟前';
+    if (diff.inHours < 24) return '${diff.inHours} 小时前';
+    return '${_two(time.month)}-${_two(time.day)} ${_two(time.hour)}:${_two(time.minute)}';
+  }
+
   Future<void> _bootstrap() async {
+    SavedConnection? saved;
+    String? selected;
+    CachedSnapshot snapshot = CachedSnapshot.empty;
+    DateTime? lastSynced;
     try {
-      final savedDeviceId = await _store.loadSelectedDeviceId();
-      final items = await _store.listPanelItems();
-      final snapshot = await _store.loadSnapshot();
-      final syncedAt = await _store.loadLastSyncedAt();
-      if (!mounted) {
-        return;
-      }
-      final mergedDevices = <RelayDevice>[];
-      final seenIds = <String>{};
-      for (final d in _devices) {
-        mergedDevices.add(d);
-        seenIds.add(d.deviceId);
-      }
-      for (final cached in snapshot.devices) {
-        if (!seenIds.contains(cached.deviceId)) {
-          mergedDevices.add(cached);
-          seenIds.add(cached.deviceId);
-        }
-      }
-      String? chosen = savedDeviceId;
-      if (chosen == null ||
-          (mergedDevices.isNotEmpty &&
-              !mergedDevices.any((d) => d.deviceId == chosen))) {
-        chosen = mergedDevices.isNotEmpty ? mergedDevices.first.deviceId : null;
-      }
-      setState(() {
-        _devices = mergedDevices;
-        _panelItems = items;
-        _lastSyncedAt = syncedAt;
-        _selectedDeviceId = chosen;
-        snapshot.entities.forEach((deviceId, entities) {
-          if (_entityIds.containsKey(deviceId)) {
-            return;
-          }
-          _loadedDevices.add(deviceId);
-          _entityIds[deviceId] =
-              entities.map((e) => e.entityId).toList(growable: false);
-          for (final entity in entities) {
-            _states[_stateKey(deviceId, entity.entityId)] = entity;
-          }
-        });
-      });
+      saved = await widget.store.loadConnection();
+      selected = await widget.store.loadSelectedDeviceId();
+      snapshot = await widget.store.loadSnapshot();
+      lastSynced = await widget.store.loadLastSyncedAt();
     } catch (_) {
-      // Best-effort local cache hydration.
+      // Local storage can be unavailable (for example on a fresh install with
+      // a corrupt cache); the app still works online after saving settings.
+    }
+    if (!mounted) return;
+
+    if (saved != null) {
+      _baseUrlController.text = saved.baseUrl;
+      _usernameController.text = saved.username;
+      _passwordController.text = saved.password;
+      _configuredBase = saved.baseUrl;
+      _configuredUsername = saved.username;
+    }
+
+    var deviceId = selected;
+    if (deviceId == null ||
+        !snapshot.devices.any((device) => device.deviceId == deviceId)) {
+      deviceId = snapshot.devices.isEmpty ? null : snapshot.devices.first.deviceId;
+    }
+    setState(() {
+      _devices = List<RelayDevice>.of(snapshot.devices);
+      _entities = {
+        for (final entry in snapshot.entities.entries)
+          entry.key: List<EntityState>.of(entry.value),
+      };
+      _lastSyncedAt = lastSynced;
+      _selectedDeviceId = deviceId;
+      _authName = saved?.username;
+      _loading = false;
+    });
+    await _loadPanelItems(deviceId);
+
+    if (saved != null &&
+        saved.baseUrl.trim().isNotEmpty &&
+        saved.username.trim().isNotEmpty &&
+        saved.password.isNotEmpty) {
+      await _connect(silent: true);
     }
   }
 
-  Future<void> _selectDevice(String deviceId, {bool switchToPanel = false}) async {
+  Future<void> _loadPanelItems(String? deviceId) async {
+    if (deviceId == null) {
+      if (mounted && _selectedDeviceId == null) {
+        setState(() => _panelItems = []);
+      }
+      return;
+    }
+    final items = await widget.store.listPanelItems(deviceId: deviceId);
+    if (!mounted || _selectedDeviceId != deviceId) return;
+    setState(() => _panelItems = items);
+  }
+
+  Future<void> _selectDevice(String deviceId) async {
+    if (_selectedDeviceId == deviceId) return;
     setState(() {
       _selectedDeviceId = deviceId;
+      _panelItems = [];
       _domainFilter = null;
-      if (switchToPanel) {
-        _tabIndex = 0;
-      }
+      _panelQuery = '';
+      _panelSearchController.clear();
     });
+    await widget.store.saveSelectedDeviceId(deviceId);
+    await _loadPanelItems(deviceId);
+  }
+
+  Future<bool> _connect({bool silent = false, bool switchToPanel = false}) async {
+    if (_connecting) return false;
+    final baseInput = _baseUrlController.text.trim();
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text;
+    final String base;
     try {
-      await _store.saveSelectedDeviceId(deviceId);
-    } catch (_) {
-      // Ignore persistence error.
+      base = RelayApiClient.normalizeBaseUrl(baseInput);
+    } on FormatException catch (error) {
+      final message = error.message;
+      setState(() => _error = message);
+      if (!silent) _showMessage(message, error: true);
+      return false;
     }
+    if (username.isEmpty || password.isEmpty) {
+      const message = '请填写用户名和密码';
+      setState(() => _error = message);
+      if (!silent) _showMessage(message, error: true);
+      return false;
+    }
+
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+    final api = widget.apiFactory(base);
+    final previousApi = _api;
+    try {
+      final user = await api.login(username: username, password: password);
+      final listing = await api.listDevices();
+      if (!mounted) {
+        api.close();
+        return false;
+      }
+
+      final configChanged =
+          _configuredBase != base || _configuredUsername != username;
+      var nextSelected = _selectedDeviceId;
+      if (nextSelected == null ||
+          !listing.devices.any((device) => device.deviceId == nextSelected)) {
+        nextSelected = listing.devices.isEmpty ? null : listing.devices.first.deviceId;
+      }
+
+      await widget.store.saveConnection(
+        SavedConnection(
+          baseUrl: base,
+          username: username,
+          password: password,
+          token: api.token,
+        ),
+      );
+      await widget.store.saveSelectedDeviceId(nextSelected);
+      if (configChanged) {
+        await widget.store.clearSnapshot();
+        await widget.store.saveLastSyncedAt(null);
+      }
+      if (!mounted) {
+        api.close();
+        return false;
+      }
+
+      _api = api;
+      previousApi?.close();
+      setState(() {
+        _connecting = false;
+        _connected = true;
+        _error = null;
+        _syncError = null;
+        _authName = user.displayName;
+        _configuredBase = base;
+        _configuredUsername = username;
+        _devices = listing.devices;
+        _selectedDeviceId = nextSelected;
+        if (configChanged) {
+          _entities = {};
+          _panelItems = [];
+          _lastSyncedAt = null;
+          _failedCommands = {};
+          _domainFilter = null;
+          _panelQuery = '';
+          _panelSearchController.clear();
+        }
+        if (switchToPanel) _tabIndex = 0;
+      });
+      await _loadPanelItems(nextSelected);
+      if (!silent) _showMessage('连接成功');
+      return true;
+    } on RelayApiException catch (error) {
+      api.close();
+      if (!mounted) return false;
+      setState(() {
+        _connecting = false;
+        _connected = false;
+        _error = error.message;
+      });
+      if (!silent) _showMessage(error.message, error: true);
+      return false;
+    } catch (_) {
+      api.close();
+      if (!mounted) return false;
+      const message = '保存连接失败，请稍后重试';
+      setState(() {
+        _connecting = false;
+        _connected = false;
+        _error = message;
+      });
+      if (!silent) _showMessage(message, error: true);
+      return false;
+    }
+  }
+
+  Future<void> _saveAndConnect() async {
+    FocusScope.of(context).unfocus();
+    await _connect(switchToPanel: true);
   }
 
   Future<void> _sync() async {
-    if (_syncing) {
+    if (_syncing) return;
+    final api = _api;
+    if (api == null || !_connected) {
+      setState(() => _syncError = '尚未连接服务器，请先在“设置”中保存并连接');
       return;
     }
     setState(() {
       _syncing = true;
       _syncError = null;
-      _lastFailed = null;
     });
     try {
-      final listing = await _api.listDevices();
-      if (!mounted) {
-        return;
+      final listing = await api.listDevices();
+      final nextEntities = <String, List<EntityState>>{
+        for (final entry in _entities.entries)
+          entry.key: List<EntityState>.of(entry.value),
+      };
+      final failures = <String>[];
+      for (final device in listing.devices) {
+        if (!device.online) continue;
+        try {
+          nextEntities[device.deviceId] = await api.listEntities(device.deviceId);
+        } on RelayApiException catch (error) {
+          failures.add('${device.name}：${error.message}');
+        }
       }
-      String? nextSelected = _selectedDeviceId;
-      if (listing.devices.isNotEmpty &&
-          (nextSelected == null ||
-              !listing.devices.any((d) => d.deviceId == nextSelected))) {
-        nextSelected = listing.devices.first.deviceId;
+      final now = DateTime.now();
+      if (!mounted) return;
+      var nextSelected = _selectedDeviceId;
+      if (nextSelected == null ||
+          !listing.devices.any((device) => device.deviceId == nextSelected)) {
+        nextSelected = listing.devices.isEmpty ? null : listing.devices.first.deviceId;
       }
       setState(() {
-        _user = listing.user;
+        _syncing = false;
         _devices = listing.devices;
+        _entities = nextEntities;
+        _lastSyncedAt = now;
+        _error = null;
         _selectedDeviceId = nextSelected;
+        _syncError = failures.isEmpty ? null : failures.join('\n');
       });
-      await _store.saveSelectedDeviceId(nextSelected);
+      await widget.store.saveSnapshot(listing.devices, nextEntities);
+      await widget.store.saveLastSyncedAt(now);
+      await widget.store.saveSelectedDeviceId(nextSelected);
+      await _loadPanelItems(nextSelected);
+    } on RelayApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _syncing = false;
+        _syncError = error.message;
+      });
+      _showMessage(error.message, error: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _syncing = false;
+        _syncError = '同步失败，请检查服务器连接后重试';
+      });
+    }
+  }
 
-      for (final device in listing.devices) {
-        if (!device.online) {
-          continue;
-        }
-        try {
-          final entities = await _api.listEntities(device.deviceId);
-          if (!mounted) {
-            return;
-          }
-          setState(() {
-            _loadedDevices.add(device.deviceId);
-            _entityIds[device.deviceId] =
-                entities.map((e) => e.entityId).toList(growable: false);
-            for (final entity in entities) {
-              _states[_stateKey(device.deviceId, entity.entityId)] = entity;
-            }
-          });
-        } catch (error) {
-          _handleFailure(error, deviceId: device.deviceId, quiet: true);
-        }
-      }
-      if (!mounted) {
-        return;
+  Future<void> _runCommand(_PendingCommand command) async {
+    final api = _api;
+    final key = _key(command.deviceId, command.entityId);
+    if (_busyEntities.contains(key)) return;
+    if (api == null || !_connected) {
+      _showMessage('尚未连接服务器，请先在“设置”中保存并连接', error: true);
+      return;
+    }
+    setState(() {
+      _busyEntities = {..._busyEntities, key};
+      _failedCommands = {..._failedCommands}..remove(key);
+    });
+    try {
+      final state = await api.execute(
+        deviceId: command.deviceId,
+        action: command.action,
+        entityId: command.entityId,
+        requestId: command.requestId,
+        brightness: command.brightness,
+        value: command.value,
+        option: command.option,
+      );
+      if (!mounted) return;
+      final states = List<EntityState>.of(_entities[command.deviceId] ?? const []);
+      final index = states.indexWhere((item) => item.entityId == command.entityId);
+      if (index >= 0) {
+        states[index] = state;
+      } else {
+        states.add(state);
       }
       final now = DateTime.now();
       setState(() {
+        final nextBusy = {..._busyEntities}..remove(key);
+        _busyEntities = nextBusy;
+        _entities = {..._entities, command.deviceId: states};
         _lastSyncedAt = now;
-        _syncing = false;
       });
-      unawaited(_persistSnapshot(now));
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
+      await widget.store.saveSnapshot(_devices, _entities);
+      await widget.store.saveLastSyncedAt(now);
+    } on RelayApiException catch (error) {
+      if (!mounted) return;
       setState(() {
-        _syncing = false;
-        _syncError = _describeError(error);
+        final nextBusy = {..._busyEntities}..remove(key);
+        _busyEntities = nextBusy;
+        _failedCommands = {
+          ..._failedCommands,
+          key: _FailedCommand(command: command, message: error.message),
+        };
       });
-    }
-  }
-
-  Map<String, List<EntityState>> _snapshotEntities() {
-    final map = <String, List<EntityState>>{};
-    for (final entry in _entityIds.entries) {
-      final list = <EntityState>[];
-      for (final entityId in entry.value) {
-        final state = _states[_stateKey(entry.key, entityId)];
-        if (state != null) {
-          list.add(state);
-        }
-      }
-      if (list.isNotEmpty) {
-        map[entry.key] = list;
-      }
-    }
-    return map;
-  }
-
-  Future<void> _persistSnapshot(DateTime syncedAt) async {
-    try {
-      await _store.saveSnapshot(
-        List<RelayDevice>.of(_devices),
-        _snapshotEntities(),
-      );
-      await _store.saveLastSyncedAt(syncedAt);
+      _showMessage(error.message, error: true);
     } catch (_) {
-      // Ignore cache write error.
-    }
-  }
-
-  Future<void> _togglePanelMembership({
-    required String deviceId,
-    required String entityId,
-    required String defaultTitle,
-  }) async {
-    final exists = _panelItems.any(
-      (item) => item.deviceId == deviceId && item.entityId == entityId,
-    );
-    try {
-      if (exists) {
-        await _store.removePanelItem(deviceId: deviceId, entityId: entityId);
-        if (!mounted) {
-          return;
-        }
-        setState(() {
-          _panelItems = _panelItems
-              .where(
-                (item) =>
-                    !(item.deviceId == deviceId && item.entityId == entityId),
-              )
-              .toList(growable: false);
-        });
-        _showSnack('已从该 HAOS 面板移出');
-      } else {
-        final saved = await _store.savePanelItem(
-          PanelItem(
-            deviceId: deviceId,
-            entityId: entityId,
-            title: defaultTitle,
-            sortOrder: _panelItems.length,
-          ),
-        );
-        if (!mounted) {
-          return;
-        }
-        setState(() {
-          final next = List<PanelItem>.of(_panelItems)
-            ..removeWhere(
-              (item) =>
-                  item.deviceId == saved.deviceId &&
-                  item.entityId == saved.entityId,
-            )
-            ..add(saved);
-          _panelItems = next;
-        });
-        _showSnack('已加入该 HAOS 面板（自动匹配为${saved.kind == ControlKind.toggle ? '开关' : '状态显示'}）');
-      }
-    } catch (_) {
-      if (mounted) {
-        _showSnack('更新面板绑定失败');
-      }
-    }
-  }
-
-  Future<void> _renamePanelItem(PanelItem item) async {
-    final controller = TextEditingController(text: item.title);
-    final nextTitle = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('重命名控件'),
-        content: TextField(
-          key: const Key('rename-item-field'),
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: '显示名称'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            key: const Key('rename-item-save'),
-            onPressed: () => Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (nextTitle == null || nextTitle.isEmpty || !mounted) {
-      return;
-    }
-    try {
-      final saved = await _store.savePanelItem(item.copyWith(title: nextTitle));
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
+      const message = '操作未完成，请稍后重试';
       setState(() {
-        _panelItems = [
-          for (final entry in _panelItems)
-            if (entry.id == saved.id ||
-                (entry.deviceId == saved.deviceId &&
-                    entry.entityId == saved.entityId))
-              saved
-            else
-              entry,
-        ];
+        final nextBusy = {..._busyEntities}..remove(key);
+        _busyEntities = nextBusy;
+        _failedCommands = {
+          ..._failedCommands,
+          key: _FailedCommand(command: command, message: message),
+        };
       });
-    } catch (_) {
-      if (mounted) {
-        _showSnack('重命名失败');
-      }
+      _showMessage(message, error: true);
     }
   }
 
   Future<void> _toggleEntity(PanelItem item, bool turnOn) async {
     final domain = entityDomain(item.entityId);
-    final service = turnOn ? 'turn_on' : 'turn_off';
-    final action =
-        kToggleDomains.contains(domain) ? '$domain.$service' : 'homeassistant.$service';
-    await _sendAction(
-      deviceId: item.deviceId,
-      entityId: item.entityId,
-      action: action,
-      requestId: generateRequestId(),
+    final action = turnOn ? '$domain.turn_on' : '$domain.turn_off';
+    await _runCommand(
+      _PendingCommand(
+        deviceId: item.deviceId,
+        action: action,
+        entityId: item.entityId,
+      ),
     );
   }
 
-  Future<void> _retryFailed() async {
-    final failed = _lastFailed;
-    if (failed == null) {
-      return;
-    }
-    await _sendAction(
-      deviceId: failed.deviceId,
-      entityId: failed.entityId,
-      action: failed.action,
-      requestId: failed.requestId,
-      isRetry: true,
+  Future<void> _setBrightness(PanelItem item, int brightness) async {
+    final on = brightness > 0;
+    await _runCommand(
+      _PendingCommand(
+        deviceId: item.deviceId,
+        action: on ? 'light.turn_on' : 'light.turn_off',
+        entityId: item.entityId,
+        brightness: on ? brightness : null,
+      ),
     );
   }
 
-  Future<void> _sendAction({
-    required String deviceId,
-    required String entityId,
-    required String action,
-    required String requestId,
-    bool isRetry = false,
-  }) async {
-    final key = _stateKey(deviceId, entityId);
-    if (_busyEntities.contains(key)) {
-      return;
-    }
-    setState(() {
-      _busyEntities.add(key);
-      if (!isRetry) {
-        _lastFailed = null;
-      }
-    });
-    try {
-      final state = await _api.execute(
-        deviceId: deviceId,
-        action: action,
-        entityId: entityId,
-        requestId: requestId,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _states[key] = state;
-        _lastFailed = null;
-      });
-      unawaited(_store.saveSnapshot(List<RelayDevice>.of(_devices), _snapshotEntities()));
-    } catch (error) {
-      _handleFailure(
-        error,
-        deviceId: deviceId,
-        entityId: entityId,
-        action: action,
-        requestId: requestId,
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _busyEntities.remove(key));
-      }
-    }
+  Future<void> _setNumberValue(PanelItem item, double value) async {
+    final domain = entityDomain(item.entityId);
+    await _runCommand(
+      _PendingCommand(
+        deviceId: item.deviceId,
+        action: '$domain.set_value',
+        entityId: item.entityId,
+        value: value,
+      ),
+    );
   }
 
-  void _handleFailure(
-    Object error, {
-    String? deviceId,
-    String? entityId,
-    String? action,
-    String? requestId,
-    bool quiet = false,
-  }) {
-    if (!mounted) {
-      return;
-    }
-    final code = error is RelayApiException ? error.code : 'unknown_error';
-    final message = _describeError(error);
-    final canRetry = error is RelayApiException &&
-        error.isRetryable &&
-        deviceId != null &&
-        entityId != null &&
-        action != null &&
-        requestId != null;
-    setState(() {
-      if (code == 'device_offline' && deviceId != null) {
-        _devices = [
-          for (final d in _devices)
-            if (d.deviceId == deviceId) d.copyWith(online: false) else d,
-        ];
-      }
-      if (canRetry) {
-        _lastFailed = _FailedCommand(
+  Future<void> _selectOption(PanelItem item, String option) async {
+    final domain = entityDomain(item.entityId);
+    await _runCommand(
+      _PendingCommand(
+        deviceId: item.deviceId,
+        action: '$domain.select_option',
+        entityId: item.entityId,
+        option: option,
+      ),
+    );
+  }
+
+  Future<void> _runButtonEntity(PanelItem item) async {
+    final domain = entityDomain(item.entityId);
+    final action = switch (domain) {
+      'button' => 'button.press',
+      'scene' => 'scene.turn_on',
+      'script' => 'script.turn_on',
+      _ => '$domain.turn_on',
+    };
+    await _runCommand(
+      _PendingCommand(
+        deviceId: item.deviceId,
+        action: action,
+        entityId: item.entityId,
+      ),
+    );
+  }
+
+  Future<void> _changePanelEntity(
+    String deviceId,
+    EntityState entity,
+    bool add,
+  ) async {
+    if (add) {
+      await widget.store.savePanelItem(
+        PanelItem(
           deviceId: deviceId,
-          action: action,
-          entityId: entityId,
-          requestId: requestId,
-          message: message,
-        );
-      }
-      if (quiet) {
-        _syncError = message;
-      }
-    });
-    if (!quiet) {
-      _showSnack(message);
-    }
-  }
-
-  String _describeError(Object error) {
-    if (error is RelayApiException) {
-      return '${error.message}（${error.code}）';
-    }
-    if (error is FormatException) {
-      return error.message;
-    }
-    return '操作失败：$error';
-  }
-
-  void _showSnack(String message) {
-    if (!mounted) {
-      return;
-    }
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.clearSnackBars();
-    messenger.showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  Future<void> _clearCache() async {
-    try {
-      await _store.clearSnapshot();
-    } catch (_) {
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _states.clear();
-      _entityIds.clear();
-      _loadedDevices.clear();
-      _lastSyncedAt = null;
-    });
-    _showSnack('已清空本地实体缓存');
-  }
-
-  Future<void> _logout() async {
-    try {
-      await _store.saveConnection(
-        SavedConnection(baseUrl: _api.baseUrl, username: _user.userId),
+          entityId: entity.entityId,
+          title: defaultEntityTitle(entity.entityId, entity),
+          sortOrder: _panelItems.length,
+        ),
       );
-    } catch (_) {
-      // Ignore storage error.
+    } else {
+      await widget.store.removePanelItem(
+        deviceId: deviceId,
+        entityId: entity.entityId,
+      );
     }
-    if (!mounted) {
-      return;
+    if (deviceId == _selectedDeviceId) {
+      await _loadPanelItems(deviceId);
     }
-    Navigator.of(context).pop();
   }
 
-  String _formatSyncTime(DateTime? dt) {
-    if (dt == null) {
-      return '尚未同步';
+  Future<void> _openEntityManager() async {
+    final device = _selectedDevice;
+    if (device == null) {
+      _showMessage('请先在“设置”中保存服务器配置并连接', error: true);
+      return;
     }
-    String two(int v) => v.toString().padLeft(2, '0');
-    final clock = '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-    final now = DateTime.now();
-    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
-      return clock;
-    }
-    return '${two(dt.month)}-${two(dt.day)} $clock';
+    FocusScope.of(context).unfocus();
+    final entities = List<EntityState>.of(
+      _entities[device.deviceId] ?? const <EntityState>[],
+    );
+    final selectedIds = _panelItems.map((item) => item.entityId).toSet();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => _EntityManagerSheet(
+        device: device,
+        entities: entities,
+        initialSelectedIds: selectedIds,
+        onChanged: (entity, add) =>
+            _changePanelEntity(device.deviceId, entity, add),
+      ),
+    );
+  }
+
+  Future<void> _clearEntityCache() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清空实体缓存？'),
+        content: const Text('将清空本机缓存的实体状态；服务器配置、账号和已配置的控制面板会保留。下次进入需要重新同步。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await widget.store.saveSnapshot(_devices, const {});
+    await widget.store.saveLastSyncedAt(null);
+    if (!mounted) return;
+    setState(() {
+      _entities = {};
+      _lastSyncedAt = null;
+      _failedCommands = {};
+    });
+    _showMessage('实体缓存已清空');
+  }
+
+  void _showMessage(String message, {bool error = false}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: error
+              ? HaDarkTheme.dangerSoft
+              : HaDarkTheme.surfaceElevated,
+        ),
+      );
+  }
+
+  void _switchTab(int index) {
+    FocusScope.of(context).unfocus();
+    setState(() => _tabIndex = index);
+  }
+
+  Future<void> _openDeviceFromList(String deviceId) async {
+    await _selectDevice(deviceId);
+    if (mounted) setState(() => _tabIndex = 0);
   }
 
   @override
   Widget build(BuildContext context) {
-    final titles = ['HAOS 面板', 'HAOS 设备', '设置与实体库'];
+    if (_loading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+    final titles = ['控制面板', 'HAOS 设备', '设置'];
     return Scaffold(
-      backgroundColor: HaDarkTheme.background,
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              titles[_tabIndex],
-              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-            ),
-            Text(
-              '${_user.displayName} · 在线 $_onlineCount/${_devices.length}',
-              style: const TextStyle(
-                fontSize: 11.5,
-                color: HaDarkTheme.textSecondary,
-              ),
-            ),
-          ],
+        title: Text(
+          titles[_tabIndex],
+          style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
         ),
         actions: [
-          IconButton(
-            key: const Key('sync-button'),
-            tooltip: '手动同步',
-            onPressed: _syncing ? null : _sync,
-            icon: _syncing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.2,
-                      color: HaDarkTheme.accent,
-                    ),
-                  )
-                : const Icon(Icons.sync_rounded),
+          if (_tabIndex == 0)
+            IconButton(
+              key: const ValueKey('sync-button'),
+              tooltip: '同步全部状态',
+              onPressed: _syncing || !_connected ? null : _sync,
+              icon: _syncing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(right: 14),
+            child: _StatusBadge(
+              label: _connected
+                  ? '已连接'
+                  : _connecting
+                  ? '连接中'
+                  : '未连接',
+              color: _connected
+                  ? HaDarkTheme.online
+                  : _connecting
+                  ? HaDarkTheme.warning
+                  : HaDarkTheme.offline,
+            ),
           ),
-          const SizedBox(width: 6),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(2),
-          child: _syncing
-              ? const LinearProgressIndicator(
-                  minHeight: 2,
-                  color: HaDarkTheme.accent,
-                  backgroundColor: HaDarkTheme.border,
-                )
-              : const Divider(height: 2, thickness: 1, color: HaDarkTheme.border),
-        ),
       ),
-      body: RefreshIndicator(
-        color: HaDarkTheme.accent,
-        backgroundColor: HaDarkTheme.surfaceElevated,
-        onRefresh: _sync,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
-          children: [
-            if (_syncError != null) ...[
-              _BannerCard(
-                key: const Key('sync-error-banner'),
-                color: HaDarkTheme.danger,
-                bgColor: HaDarkTheme.dangerSoft,
-                text: '同步失败：$_syncError',
-                actionLabel: '重试',
-                onAction: _syncing ? null : _sync,
-              ),
-              const SizedBox(height: 10),
-            ],
-            if (_lastFailed != null) ...[
-              _BannerCard(
-                key: const Key('retry-command-banner'),
-                color: HaDarkTheme.warning,
-                bgColor: HaDarkTheme.warningSoft,
-                text: '${_lastFailed!.message}（重试复用同一请求 ID）',
-                actionLabel: '重试',
-                actionKey: const Key('retry-command-button'),
-                onAction: _retryFailed,
-              ),
-              const SizedBox(height: 10),
-            ],
-            if (_tabIndex == 0)
-              ..._buildPanelTab()
-            else if (_tabIndex == 1)
-              ..._buildDevicesTab()
-            else
-              ..._buildSettingsTab(),
-          ],
-        ),
+      body: IndexedStack(
+        index: _tabIndex,
+        children: [
+          _buildPanel(showSync: true),
+          _buildDeviceList(),
+          _buildSettings(),
+        ],
       ),
       bottomNavigationBar: NavigationBar(
-        key: const Key('bottom-nav'),
         selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+        onDestinationSelected: _switchTab,
         destinations: const [
           NavigationDestination(
-            key: Key('nav-panel'),
-            icon: Icon(Icons.space_dashboard_outlined),
-            selectedIcon: Icon(Icons.space_dashboard_rounded),
+            icon: Icon(Icons.widgets_outlined),
+            selectedIcon: Icon(Icons.widgets_rounded),
             label: '面板',
           ),
           NavigationDestination(
-            key: Key('nav-devices'),
-            icon: Icon(Icons.router_outlined),
-            selectedIcon: Icon(Icons.router_rounded),
+            icon: Icon(Icons.devices_outlined),
+            selectedIcon: Icon(Icons.devices_rounded),
             label: '设备',
           ),
           NavigationDestination(
-            key: Key('nav-settings'),
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings_rounded),
             label: '设置',
@@ -670,382 +694,485 @@ class _HomeShellPageState extends State<HomeShellPage> {
     );
   }
 
-  // ---------------------------------------------------------------- Tab 0: Panel
-  List<Widget> _buildPanelTab() {
-    final current = _currentDevice;
-    if (current == null) {
-      return [
-        _EmptyCard(
-          icon: Icons.router_outlined,
-          title: '还没有 HAOS 设备',
-          subtitle: '请确认 HAOS 加载项已连接中继，然后点击右上角“同步”拉取设备列表。',
-          actionLabel: '立即同步',
-          onAction: _sync,
-        ),
-      ];
-    }
-
-    final deviceItems = _panelItems
-        .where((item) => item.deviceId == current.deviceId)
-        .toList(growable: false);
-    final domains = <String>{
-      for (final item in deviceItems) entityDomain(item.entityId),
-    }.toList()
-      ..sort();
-
+  Widget _buildPanel({required bool showSync}) {
+    final device = _selectedDevice;
+    final stateById = <String, EntityState>{
+      if (device != null)
+        for (final state in _entities[device.deviceId] ?? const <EntityState>[])
+          state.entityId: state,
+    };
+    final domains = _panelItems.map((item) => entityDomain(item.entityId)).toSet();
+    final activeDomain = domains.contains(_domainFilter) ? _domainFilter : null;
     final query = _panelQuery.trim().toLowerCase();
-    final filtered = deviceItems.where((item) {
-      if (_domainFilter != null && entityDomain(item.entityId) != _domainFilter) {
+    final visible = _panelItems.where((item) {
+      if (activeDomain != null && entityDomain(item.entityId) != activeDomain) {
         return false;
       }
-      if (query.isEmpty) {
-        return true;
-      }
-      final state = _states[_stateKey(item.deviceId, item.entityId)];
-      final haystack =
-          '${item.title} ${item.entityId} ${state?.friendlyName ?? ''}'.toLowerCase();
+      if (query.isEmpty) return true;
+      final state = stateById[item.entityId];
+      final haystack = '${item.title} ${state?.friendlyName ?? ''} ${item.entityId}'
+          .toLowerCase();
       return haystack.contains(query);
     }).toList(growable: false);
 
-    return [
-      _DeviceSwitcherCard(
-        devices: _devices,
-        selectedDeviceId: current.deviceId,
-        lastSyncedText: _formatSyncTime(_lastSyncedAt),
-        onSelect: (id) => unawaited(_selectDevice(id)),
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        key: const Key('panel-search-field'),
-        controller: _panelSearchController,
-        onChanged: (v) => setState(() => _panelQuery = v),
-        decoration: InputDecoration(
-          hintText: '搜索当前 HAOS 面板中的实体',
-          prefixIcon: const Icon(Icons.search_rounded),
-          isDense: true,
-          suffixIcon: _panelQuery.isEmpty
-              ? null
-              : IconButton(
-                  tooltip: '清空',
-                  icon: const Icon(Icons.close_rounded),
-                  onPressed: () {
-                    _panelSearchController.clear();
-                    setState(() => _panelQuery = '');
-                  },
-                ),
+    final topBanners = <Widget>[
+      if (_error != null)
+        _NoticeBanner(
+          icon: Icons.cloud_off_outlined,
+          message: _error!,
+          color: HaDarkTheme.danger,
+          actionLabel: '去设置',
+          onAction: () => _switchTab(2),
         ),
-      ),
-      if (domains.length > 1) ...[
-        const SizedBox(height: 10),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
+      if (_error == null && !_connected && _devices.isNotEmpty)
+        _NoticeBanner(
+          icon: Icons.history_rounded,
+          message: '当前显示的是上次缓存；连接服务器后可刷新为实时状态。',
+          color: HaDarkTheme.warning,
+          actionLabel: '去设置',
+          onAction: () => _switchTab(2),
+        ),
+      if (_syncError != null && _connected)
+        _NoticeBanner(
+          icon: Icons.sync_problem_rounded,
+          message: _syncError!,
+          color: HaDarkTheme.warning,
+          actionLabel: '重试',
+          onAction: _syncing ? null : _sync,
+        ),
+    ];
+
+    return CustomScrollView(
+      key: const PageStorageKey('panel-scroll'),
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          sliver: SliverList.list(
             children: [
-              _FilterChip(
-                label: '全部',
-                selected: _domainFilter == null,
-                onTap: () => setState(() => _domainFilter = null),
-              ),
-              for (final dom in domains) ...[
-                const SizedBox(width: 8),
-                _FilterChip(
-                  label: entityDomainLabel(dom),
-                  selected: _domainFilter == dom,
-                  onTap: () => setState(() => _domainFilter = dom),
-                ),
+              for (final banner in topBanners) ...[
+                banner,
+                const SizedBox(height: 10),
               ],
+              if (_connecting && !_connected)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
             ],
           ),
         ),
-      ],
-      const SizedBox(height: 12),
-      if (deviceItems.isEmpty)
-        _EmptyCard(
-          icon: Icons.add_box_outlined,
-          title: '${current.name} 的面板还是空的',
-          subtitle: '每台 HAOS 拥有独立面板。前往“设置 → 实体库配置”勾选要加入本面板的实体。',
-          actionLabel: '前往实体库配置',
-          actionKey: const Key('go-settings-library-button'),
-          onAction: () => setState(() => _tabIndex = 2),
-        )
-      else if (filtered.isEmpty)
-        const _EmptyCard(
-          icon: Icons.filter_list_off_rounded,
-          title: '没有匹配的控件',
-          subtitle: '请调整搜索关键词或切换域筛选。',
-        )
-      else
-        for (final item in filtered) ...[
-          _HaTileCard(
-            key: ValueKey('panel-tile-${item.deviceId}|${item.entityId}'),
-            item: item,
-            state: _states[_stateKey(item.deviceId, item.entityId)],
-            deviceOnline: current.online,
-            knownEntity:
-                _entityIds[item.deviceId]?.contains(item.entityId) ?? false,
-            loadedDevice: _loadedDevices.contains(item.deviceId),
-            busy: _busyEntities.contains(_stateKey(item.deviceId, item.entityId)),
-            onToggle: (turnOn) => unawaited(_toggleEntity(item, turnOn)),
-            onRename: () => unawaited(_renamePanelItem(item)),
-            onRemove: () => unawaited(
-              _togglePanelMembership(
-                deviceId: item.deviceId,
-                entityId: item.entityId,
-                defaultTitle: item.title,
-              ),
+        if (device == null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _EmptyState(
+              icon: Icons.link_off_rounded,
+              title: _devices.isEmpty ? '还没有设备' : '请选择一个设备',
+              message: _devices.isEmpty
+                  ? '在“设置”里填写服务器地址、用户名和密码，保存后会自动连接并加载你的 HAOS 设备。'
+                  : '在设备列表中选一个 HAOS，或回到设置恢复连接。',
+              actionLabel: '打开设置',
+              onAction: () => _switchTab(2),
             ),
-          ),
-          const SizedBox(height: 8),
-        ],
-    ];
-  }
-
-  // --------------------------------------------------------------- Tab 1: Devices
-  List<Widget> _buildDevicesTab() {
-    if (_devices.isEmpty) {
-      return [
-        _EmptyCard(
-          icon: Icons.router_outlined,
-          title: '暂无 HAOS 设备',
-          subtitle: '点击右上角“同步”从服务器拉取已连接的 HAOS 节点。',
-          actionLabel: '手动同步',
-          onAction: _sync,
-        ),
-      ];
-    }
-
-    return [
-      _InfoStrip(
-        text: '上次同步：${_formatSyncTime(_lastSyncedAt)} · 点选任意 HAOS 切换独立面板',
-        trailingLabel: _syncing ? '同步中…' : '手动同步',
-        onTrailingTap: _syncing ? null : _sync,
-      ),
-      const SizedBox(height: 10),
-      for (final device in _devices) ...[
-        _DeviceOverviewCard(
-          key: ValueKey('device-card-${device.deviceId}'),
-          device: device,
-          selected: device.deviceId == _selectedDeviceId,
-          panelCount:
-              _panelItems.where((i) => i.deviceId == device.deviceId).length,
-          entityCount: _entityIds[device.deviceId]?.length ?? 0,
-          onSelect: () => unawaited(_selectDevice(device.deviceId, switchToPanel: true)),
-        ),
-        const SizedBox(height: 10),
-      ],
-    ];
-  }
-
-  // ------------------------------------------------------------- Tab 2: Settings
-  List<Widget> _buildSettingsTab() {
-    final current = _currentDevice;
-    final currentEntityIds =
-        current == null ? const <String>[] : (_entityIds[current.deviceId] ?? const []);
-    final query = _libraryQuery.trim().toLowerCase();
-    final matchedEntities = currentEntityIds.where((entityId) {
-      if (query.isEmpty) {
-        return true;
-      }
-      final st = _states[_stateKey(current!.deviceId, entityId)];
-      return '$entityId ${st?.friendlyName ?? ''}'.toLowerCase().contains(query);
-    }).toList(growable: false);
-
-    return [
-      _SectionCard(
-        title: '当前对接 HAOS 与实体库配置',
-        subtitle: '全部实体默认隐藏在此处，勾选或点右侧按钮即可加入/移出当前 HAOS 面板（自动匹配开关或状态，不需手动选择）。',
-        children: [
-          if (_devices.isNotEmpty)
-            DropdownButtonFormField<String>(
-              key: const Key('settings-device-dropdown'),
-              initialValue: current?.deviceId,
-              dropdownColor: HaDarkTheme.surfaceElevated,
-              decoration: const InputDecoration(
-                labelText: '选择目标 HAOS 系统',
-                prefixIcon: Icon(Icons.router_outlined),
-              ),
-              items: [
-                for (final d in _devices)
-                  DropdownMenuItem<String>(
-                    value: d.deviceId,
-                    child: Text(
-                      '${d.name} (${d.online ? '在线' : '离线'})',
-                      overflow: TextOverflow.ellipsis,
+          )
+        else ...[
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_devices.length > 1) ...[
+                    SizedBox(
+                      height: 38,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _devices.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (context, index) {
+                          final item = _devices[index];
+                          return ChoiceChip(
+                            key: ValueKey('device-chip-${item.deviceId}'),
+                            label: Text(
+                              '${item.name}${item.online ? '' : ' · 离线'}',
+                            ),
+                            selected: item.deviceId == _selectedDeviceId,
+                            onSelected: (_) => _selectDevice(item.deviceId),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Row(
+                    children: [
+                      _IconBox(icon: domainIcon('home'), size: 38),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    device.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                _StatusBadge(
+                                  label: device.online ? '在线' : '离线',
+                                  color: device.online
+                                      ? HaDarkTheme.online
+                                      : HaDarkTheme.offline,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${device.deviceId} · 最近在线 ${_lastSeenLabel(device.lastSeenAt)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: HaDarkTheme.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        key: const ValueKey('manage-entities-button'),
+                        onPressed: _openEntityManager,
+                        icon: const Icon(Icons.tune_rounded, size: 18),
+                        label: const Text('管理实体'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('panel-search'),
+                    controller: _panelSearchController,
+                    onChanged: (value) => setState(() => _panelQuery = value),
+                    decoration: InputDecoration(
+                      hintText: '搜索当前面板的名称或 entity_id',
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _panelQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清空搜索',
+                              onPressed: () {
+                                _panelSearchController.clear();
+                                setState(() => _panelQuery = '');
+                              },
+                              icon: const Icon(Icons.close_rounded),
+                            ),
                     ),
                   ),
-              ],
-              onChanged: (value) {
-                if (value != null) {
-                  unawaited(_selectDevice(value));
-                }
-              },
-            ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const Key('library-search-field'),
-            controller: _librarySearchController,
-            onChanged: (v) => setState(() => _libraryQuery = v),
-            decoration: InputDecoration(
-              hintText: current == null
-                  ? '请先同步 HAOS 设备'
-                  : '在 ${current.name} 的实体库中搜索',
-              prefixIcon: const Icon(Icons.search_rounded),
-              isDense: true,
+                  if (domains.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 36,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: const Text('全部'),
+                              selected: activeDomain == null,
+                              onSelected: (_) => setState(() => _domainFilter = null),
+                            ),
+                          ),
+                          for (final domain in domains.toList()..sort())
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(entityDomainLabel(domain)),
+                                selected: activeDomain == domain,
+                                onSelected: (_) =>
+                                    setState(() => _domainFilter = domain),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _lastSyncedAt == null
+                              ? '尚未同步实体状态'
+                              : '最近同步 ${_lastSyncedLabel(_lastSyncedAt)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: HaDarkTheme.textSecondary,
+                          ),
+                        ),
+                      ),
+                      if (showSync)
+                        TextButton.icon(
+                          key: const ValueKey('sync-states-button'),
+                          onPressed: _syncing || !_connected ? null : _sync,
+                          icon: _syncing
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.refresh_rounded, size: 18),
+                          label: Text(_syncing ? '正在同步…' : '立即同步'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 12),
-          if (current == null)
-            const Text(
-              '尚未同步任何 HAOS 设备。',
-              style: TextStyle(color: HaDarkTheme.textSecondary, fontSize: 13),
+          if (_panelItems.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _EmptyState(
+                icon: Icons.playlist_add_rounded,
+                title: '控制面板还是空的',
+                message: '点击“管理实体”，在全部 HAOS 实体中搜索灯光、开关、亮度、数值或场景，再加入当前面板。',
+                actionLabel: '管理实体',
+                onAction: _openEntityManager,
+              ),
             )
-          else if (currentEntityIds.isEmpty)
-            const Text(
-              '该 HAOS 暂无本地实体缓存；请先点右上角“同步”。',
-              style: TextStyle(color: HaDarkTheme.textSecondary, fontSize: 13),
-            )
-          else if (matchedEntities.isEmpty)
-            const Text(
-              '没有匹配的实体。',
-              style: TextStyle(color: HaDarkTheme.textSecondary, fontSize: 13),
+          else if (visible.isEmpty)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: _EmptyState(
+                icon: Icons.search_off_rounded,
+                title: '没有匹配的实体',
+                message: '换一个搜索关键词或类别试试。',
+              ),
             )
           else
-            for (final entityId in matchedEntities) ...[
-              _LibraryEntityTile(
-                key: ValueKey('library-entity-${current.deviceId}|$entityId'),
-                entityId: entityId,
-                state: _states[_stateKey(current.deviceId, entityId)],
-                inPanel: _panelItems.any(
-                  (i) => i.deviceId == current.deviceId && i.entityId == entityId,
-                ),
-                onToggle: () => unawaited(
-                  _togglePanelMembership(
-                    deviceId: current.deviceId,
-                    entityId: entityId,
-                    defaultTitle: defaultEntityTitle(
-                      entityId,
-                      _states[_stateKey(current.deviceId, entityId)],
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
+              sliver: SliverList.builder(
+                itemCount: visible.length,
+                itemBuilder: (context, index) {
+                  final item = visible[index];
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildEntityCard(
+                      item,
+                      stateById[item.entityId],
+                      device,
                     ),
-                  ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildEntityCard(
+    PanelItem item,
+    EntityState? state,
+    RelayDevice device,
+  ) {
+    final key = _key(item.deviceId, item.entityId);
+    final busy = _busyEntities.contains(key);
+    final failed = _failedCommands[key];
+    final domain = entityDomain(item.entityId);
+    final kind = item.kind;
+    final canInteract =
+        _connected && device.online && state != null && !state.isUnavailable;
+    final title = defaultEntityTitle(item.entityId, state ?? _fallback(item));
+
+    Widget controls;
+    switch (kind) {
+      case ControlKind.toggle:
+        controls = Row(
+          children: [
+            Expanded(
+              child: Text(
+                entityStateLabel(state),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: state?.isOn == true
+                      ? HaDarkTheme.online
+                      : HaDarkTheme.textSecondary,
                 ),
               ),
-              const SizedBox(height: 6),
-            ],
-        ],
-      ),
-      const SizedBox(height: 12),
-      _SectionCard(
-        title: '连接与缓存',
-        subtitle: '已记住登录信息并自动登录；本地缓存仅在手动同步或切换状态时更新。',
-        children: [
-          _KvRow(label: '服务器地址', value: _api.baseUrl),
-          _KvRow(label: '登录账号', value: _user.displayName),
-          _KvRow(label: '上次同步', value: _formatSyncTime(_lastSyncedAt)),
-          _KvRow(label: '已保存面板项', value: '${_panelItems.length} 项'),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              OutlinedButton.icon(
-                key: const Key('clear-cache-button'),
-                onPressed: _clearCache,
-                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                label: const Text('清空本地缓存'),
+            ),
+            if (busy)
+              const Padding(
+                padding: EdgeInsets.only(right: 8),
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
               ),
-              OutlinedButton.icon(
-                key: const Key('logout-button'),
-                onPressed: _logout,
-                icon: const Icon(Icons.logout_rounded, size: 18),
-                label: const Text('退出登录并清密码'),
-              ),
-            ],
+            Switch.adaptive(
+              key: ValueKey('toggle-${item.entityId}'),
+              value: state?.isOn ?? false,
+              onChanged: canInteract && !busy
+                  ? (value) => _toggleEntity(item, value)
+                  : null,
+            ),
+          ],
+        );
+      case ControlKind.button:
+        final label = switch (domain) {
+          'button' => '触发按钮',
+          'scene' => '运行场景',
+          'script' => '运行脚本',
+          _ => '执行',
+        };
+        controls = Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.tonalIcon(
+            key: ValueKey('action-${item.entityId}'),
+            onPressed: canInteract && !busy ? () => _runButtonEntity(item) : null,
+            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+            label: Text(label),
           ),
-        ],
-      ),
-    ];
-  }
-}
+        );
+      case ControlKind.number:
+        controls = _NumberControl(
+          entityKey: item.entityId,
+          value: state?.numericValue,
+          min: state?.numericAttribute('min') ?? 0,
+          max: state?.numericAttribute('max') ?? 100,
+          step: state?.numericAttribute('step') ?? 1,
+          enabled: canInteract,
+          busy: busy,
+          onChanged: (value) => _setNumberValue(item, value),
+        );
+      case ControlKind.select:
+        controls = _SelectControl(
+          entityKey: item.entityId,
+          state: state,
+          enabled: canInteract,
+          busy: busy,
+          onChanged: (value) => _selectOption(item, value),
+        );
+      case ControlKind.status:
+        controls = Text(
+          entityStateLabel(state),
+          style: const TextStyle(
+            fontSize: 13,
+            color: HaDarkTheme.textSecondary,
+          ),
+        );
+    }
 
-class _DeviceSwitcherCard extends StatelessWidget {
-  const _DeviceSwitcherCard({
-    required this.devices,
-    required this.selectedDeviceId,
-    required this.lastSyncedText,
-    required this.onSelect,
-  });
+    final brightness = kind == ControlKind.toggle && domain == 'light'
+        ? _BrightnessControl(
+            entityKey: item.entityId,
+            brightness: state?.brightness,
+            enabled: canInteract,
+            busy: busy,
+            onChanged: (value) => _setBrightness(item, value),
+          )
+        : null;
 
-  final List<RelayDevice> devices;
-  final String selectedDeviceId;
-  final String lastSyncedText;
-  final ValueChanged<String> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final current = devices.firstWhere(
-      (d) => d.deviceId == selectedDeviceId,
-      orElse: () => devices.first,
-    );
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: HaDarkTheme.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: HaDarkTheme.border),
-      ),
+    return _SurfaceCard(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Container(
-                width: 9,
-                height: 9,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: current.online
-                      ? HaDarkTheme.online
-                      : HaDarkTheme.offline,
-                ),
-              ),
-              const SizedBox(width: 8),
+              _IconBox(icon: domainIcon(domain), active: state?.isOn == true),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  current.name,
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: HaDarkTheme.textPrimary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              _StatusTag(online: current.online),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '独立面板 · ${current.deviceId} · 上次同步 $lastSyncedText',
-            style: const TextStyle(
-              fontSize: 11.5,
-              color: HaDarkTheme.textSecondary,
-            ),
-          ),
-          if (devices.length > 1) ...[
-            const SizedBox(height: 10),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (var i = 0; i < devices.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    _DeviceChoicePill(
-                      device: devices[i],
-                      selected: devices[i].deviceId == selectedDeviceId,
-                      onTap: () => onSelect(devices[i].deviceId),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${entityDomainLabel(domain)} · ${item.entityId}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: HaDarkTheme.textSecondary,
+                      ),
                     ),
                   ],
+                ),
+              ),
+              if (kind == ControlKind.status) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: _StatusBadge(
+                    label: entityStateLabel(state),
+                    color: state?.isOn == true
+                        ? HaDarkTheme.online
+                        : HaDarkTheme.offline,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          controls,
+          if (brightness != null) ...[const SizedBox(height: 4), brightness],
+          if (failed != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: HaDarkTheme.dangerSoft,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: HaDarkTheme.danger.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    size: 18,
+                    color: HaDarkTheme.danger,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      failed.message,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    key: ValueKey('retry-${item.entityId}'),
+                    onPressed: busy ? null : () => _runCommand(failed.command),
+                    child: const Text('重试'),
+                  ),
                 ],
               ),
             ),
@@ -1054,55 +1181,649 @@ class _DeviceSwitcherCard extends StatelessWidget {
       ),
     );
   }
+
+  EntityState _fallback(PanelItem item) => EntityState(
+    entityId: item.entityId,
+    state: 'unknown',
+    attributes: {'friendly_name': item.title},
+  );
+
+  Widget _buildDeviceList() {
+    if (_devices.isEmpty) {
+      return _EmptyState(
+        icon: Icons.devices_other_rounded,
+        title: '还没有 HAOS 设备',
+        message: '连接中继服务器后，这里会列出你有权限访问的所有 HAOS 及其在线状态。',
+        actionLabel: '打开设置',
+        onAction: () => _switchTab(2),
+      );
+    }
+    final online = _devices.where((device) => device.online).length;
+    return RefreshIndicator(
+      onRefresh: _sync,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        itemCount: _devices.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _SurfaceCard(
+                child: Row(
+                  children: [
+                    _IconBox(
+                      icon: Icons.devices_rounded,
+                      size: 42,
+                      active: online > 0,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '设备总览',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '共 ${_devices.length} 台 HAOS · $online 台在线',
+                            key: const ValueKey('device-overview-count'),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: HaDarkTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_syncing)
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          }
+          final device = _devices[index - 1];
+          final selected = device.deviceId == _selectedDeviceId;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _SurfaceCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _IconBox(
+                        icon: Icons.home_work_outlined,
+                        size: 42,
+                        active: device.online,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              device.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              device.deviceId,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: HaDarkTheme.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _StatusBadge(
+                        label: device.online ? '在线' : '离线',
+                        color: device.online
+                            ? HaDarkTheme.online
+                            : HaDarkTheme.offline,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '最近在线：${_lastSeenLabel(device.lastSeenAt)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: HaDarkTheme.textSecondary,
+                          ),
+                        ),
+                      ),
+                      FilledButton.tonal(
+                        key: ValueKey('open-device-${device.deviceId}'),
+                        onPressed: () => _openDeviceFromList(device.deviceId),
+                        child: Text(selected ? '打开面板' : '切换到此设备'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSettings() {
+    final connected = _connected && _api != null;
+    final stateCount = _entities.values.fold<int>(0, (sum, list) => sum + list.length);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+      children: [
+        _SurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const _IconBox(icon: Icons.dns_outlined, size: 40),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '中继服务器',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          '账号只保存在这台手机上，用于自动登录',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: HaDarkTheme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _StatusBadge(
+                    label: connected
+                        ? '已连接'
+                        : _connecting
+                        ? '连接中'
+                        : '未连接',
+                    color: connected
+                        ? HaDarkTheme.online
+                        : _connecting
+                        ? HaDarkTheme.warning
+                        : HaDarkTheme.offline,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                key: const ValueKey('base-url-field'),
+                controller: _baseUrlController,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: '服务器地址',
+                  hintText: '例如 192.168.1.10:8080 或 https://relay.example.com',
+                  prefixIcon: Icon(Icons.link_rounded),
+                  helperText: '不写 http:// 或 https:// 时默认使用 http://',
+                  helperMaxLines: 2,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('username-field'),
+                controller: _usernameController,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: '用户名',
+                  prefixIcon: Icon(Icons.person_outline_rounded),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('password-field'),
+                controller: _passwordController,
+                keyboardType: TextInputType.text,
+                obscureText: false,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: '密码（明文显示）',
+                  prefixIcon: Icon(Icons.lock_open_rounded),
+                  helperText: '关闭了安全键盘；密码只用于登录中继服务器',
+                  helperMaxLines: 2,
+                ),
+                onSubmitted: (_) => _connecting ? null : _saveAndConnect(),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: HaDarkTheme.dangerSoft,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: HaDarkTheme.danger.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        size: 18,
+                        color: HaDarkTheme.danger,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          key: const ValueKey('settings-error'),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  key: const ValueKey('save-connect-button'),
+                  onPressed: _connecting ? null : _saveAndConnect,
+                  icon: _connecting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          connected
+                              ? Icons.cloud_done_outlined
+                              : Icons.cloud_upload_outlined,
+                        ),
+                  label: Text(
+                    _connecting
+                        ? '正在连接…'
+                        : connected
+                        ? '保存并重新连接'
+                        : '保存并连接',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                connected
+                    ? '当前登录：${_authName ?? '已登录'} · 启动时自动连接'
+                    : '保存后会自动登录；下次启动直接进入面板并在后台连接。',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: HaDarkTheme.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _SurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '本地缓存',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '最近同步：${_lastSyncedLabel(_lastSyncedAt)}',
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: HaDarkTheme.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'HAOS 设备：${_devices.length} 台 · 已缓存实体：$stateCount 个',
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: HaDarkTheme.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                key: const ValueKey('clear-cache-button'),
+                onPressed: _clearEntityCache,
+                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                label: const Text('清空实体缓存'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        const _SurfaceCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '使用说明',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+              ),
+              SizedBox(height: 10),
+              Text(
+                '• 不再有单独的登录页面；启动直接进入控制面板。\n'
+                '• 服务器地址、用户名和密码只在“设置”中填写，保存后自动登录。\n'
+                '• 在控制面板点“管理实体”，可搜索全部 HAOS 实体并加入自己的面板。\n'
+                '• 支持开关、灯光亮度、数值滑块、选项、按钮/场景/脚本；其他实体只读显示。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.7,
+                  color: HaDarkTheme.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _DeviceChoicePill extends StatelessWidget {
-  const _DeviceChoicePill({
+class _EntityManagerSheet extends StatefulWidget {
+  const _EntityManagerSheet({
     required this.device,
-    required this.selected,
-    required this.onTap,
+    required this.entities,
+    required this.initialSelectedIds,
+    required this.onChanged,
   });
 
   final RelayDevice device;
-  final bool selected;
-  final VoidCallback onTap;
+  final List<EntityState> entities;
+  final Set<String> initialSelectedIds;
+  final Future<void> Function(EntityState entity, bool add) onChanged;
+
+  @override
+  State<_EntityManagerSheet> createState() => _EntityManagerSheetState();
+}
+
+class _EntityManagerSheetState extends State<_EntityManagerSheet> {
+  final TextEditingController _searchController = TextEditingController();
+  final Set<String> _selected = {};
+  final Set<String> _busy = {};
+  String? _domainFilter;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _selected.addAll(widget.initialSelectedIds);
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle(EntityState entity) async {
+    final id = entity.entityId;
+    if (_busy.contains(id)) return;
+    final adding = !_selected.contains(id);
+    setState(() => _busy.add(id));
+    try {
+      await widget.onChanged(entity, adding);
+      if (!mounted) return;
+      setState(() {
+        if (adding) {
+          _selected.add(id);
+        } else {
+          _selected.remove(id);
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('保存面板失败，请重试')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy.remove(id));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      key: ValueKey('switcher-device-${device.deviceId}'),
-      borderRadius: BorderRadius.circular(999),
-      onTap: onTap,
+    final domains = widget.entities.map((entity) => entityDomain(entity.entityId)).toSet();
+    final activeDomain = domains.contains(_domainFilter) ? _domainFilter : null;
+    final query = _query.trim().toLowerCase();
+    final visible = widget.entities.where((entity) {
+      if (activeDomain != null && entityDomain(entity.entityId) != activeDomain) {
+        return false;
+      }
+      if (query.isEmpty) return true;
+      return '${defaultEntityTitle(entity.entityId, entity)} ${entity.entityId}'
+          .toLowerCase()
+          .contains(query);
+    }).toList(growable: false);
+    final height = MediaQuery.sizeOf(context).height * 0.9;
+
+    return SafeArea(
+      top: false,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? HaDarkTheme.accentSoft : HaDarkTheme.surfaceElevated,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? HaDarkTheme.accent : HaDarkTheme.border,
-          ),
+        height: height,
+        decoration: const BoxDecoration(
+          color: HaDarkTheme.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          border: Border(top: BorderSide(color: HaDarkTheme.border)),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Column(
           children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: device.online ? HaDarkTheme.online : HaDarkTheme.offline,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 10, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${widget.device.name} · 实体管理',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '全部 HAOS 实体 ${widget.entities.length} 个，已加入面板 ${_selected.length} 个',
+                          key: const ValueKey('manager-summary'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: HaDarkTheme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('manager-close-button'),
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 6),
-            Text(
-              device.name,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: selected
-                    ? HaDarkTheme.accent
-                    : HaDarkTheme.textPrimary,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+              child: TextField(
+                key: const ValueKey('manager-search'),
+                controller: _searchController,
+                onChanged: (value) => setState(() => _query = value),
+                decoration: InputDecoration(
+                  hintText: '搜索全部实体名称或 entity_id',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清空搜索',
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                          },
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                ),
               ),
+            ),
+            if (domains.isNotEmpty)
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: const Text('全部'),
+                        selected: activeDomain == null,
+                        onSelected: (_) => setState(() => _domainFilter = null),
+                      ),
+                    ),
+                    for (final domain in domains.toList()..sort())
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(
+                            '${entityDomainLabel(domain)} ${widget.entities.where((e) => entityDomain(e.entityId) == domain).length}',
+                          ),
+                          selected: activeDomain == domain,
+                          onSelected: (_) => setState(() => _domainFilter = domain),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            const Divider(height: 18, color: HaDarkTheme.border),
+            Expanded(
+              child: visible.isEmpty
+                  ? _EmptyState(
+                      icon: widget.entities.isEmpty
+                          ? Icons.cloud_sync_outlined
+                          : Icons.search_off_rounded,
+                      title: widget.entities.isEmpty
+                          ? '还没有实体数据'
+                          : '没有匹配的实体',
+                      message: widget.entities.isEmpty
+                          ? '请关闭本页，回到控制面板点“立即同步”，从 HAOS 拉取全部实体后再来管理。'
+                          : '换一个搜索关键词或类别试试。',
+                    )
+                  : ListView.builder(
+                      key: const ValueKey('manager-list'),
+                      padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
+                      itemCount: visible.length,
+                      itemBuilder: (context, index) {
+                        final entity = visible[index];
+                        final id = entity.entityId;
+                        final selected = _selected.contains(id);
+                        final busy = _busy.contains(id);
+                        final domain = entityDomain(id);
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(
+                            children: [
+                              _IconBox(
+                                icon: domainIcon(domain),
+                                size: 38,
+                                active: entity.isOn,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      defaultEntityTitle(id, entity),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '$id · ${entityStateLabel(entity)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: HaDarkTheme.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              if (busy)
+                                const Padding(
+                                  padding: EdgeInsets.all(10),
+                                  child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  ),
+                                )
+                              else if (selected)
+                                OutlinedButton(
+                                  key: ValueKey('manage-toggle-$id'),
+                                  onPressed: () => _toggle(entity),
+                                  child: const Text('移除'),
+                                )
+                              else
+                                FilledButton.tonal(
+                                  key: ValueKey('manage-toggle-$id'),
+                                  onPressed: () => _toggle(entity),
+                                  child: const Text('加入'),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
             ),
           ],
         ),
@@ -1111,622 +1832,461 @@ class _DeviceChoicePill extends StatelessWidget {
   }
 }
 
-class _HaTileCard extends StatelessWidget {
-  const _HaTileCard({
-    super.key,
-    required this.item,
-    required this.state,
-    required this.deviceOnline,
-    required this.knownEntity,
-    required this.loadedDevice,
+class _BrightnessControl extends StatefulWidget {
+  const _BrightnessControl({
+    required this.entityKey,
+    required this.brightness,
+    required this.enabled,
     required this.busy,
-    required this.onToggle,
-    required this.onRename,
-    required this.onRemove,
+    required this.onChanged,
   });
 
-  final PanelItem item;
-  final EntityState? state;
-  final bool deviceOnline;
-  final bool knownEntity;
-  final bool loadedDevice;
+  final String entityKey;
+  final int? brightness;
+  final bool enabled;
   final bool busy;
-  final ValueChanged<bool> onToggle;
-  final VoidCallback onRename;
-  final VoidCallback onRemove;
+  final Future<void> Function(int brightness) onChanged;
+
+  @override
+  State<_BrightnessControl> createState() => _BrightnessControlState();
+}
+
+class _BrightnessControlState extends State<_BrightnessControl> {
+  double? _dragValue;
+
+  int get _currentPercent {
+    final value = widget.brightness;
+    if (value == null || value <= 0) return 0;
+    return (value * 100 / 255).round().clamp(1, 100);
+  }
+
+  void _commitPercent(double percent) {
+    final value = percent.round().clamp(0, 100);
+    if (value <= 0) {
+      widget.onChanged(0);
+    } else {
+      widget.onChanged((value * 255 / 100).round().clamp(1, 255));
+    }
+  }
+
+  void _step(int delta) {
+    if (!widget.enabled || widget.busy) return;
+    final base = (_dragValue ?? _currentPercent.toDouble()).round();
+    final next = (base + delta).clamp(0, 100);
+    setState(() => _dragValue = null);
+    _commitPercent(next.toDouble());
+  }
 
   @override
   Widget build(BuildContext context) {
-    final isToggle = item.kind == ControlKind.toggle;
-    final isOn = state?.isOn ?? false;
-    final domain = entityDomain(item.entityId);
-    final statusText = state != null
-        ? entityStateLabel(state)
-        : !deviceOnline
-        ? 'HAOS 离线'
-        : (loadedDevice && !knownEntity ? '未发现实体' : '待同步');
-    final canToggle =
-        isToggle && deviceOnline && state != null && knownEntity && !busy;
-
-    final badgeColor = !deviceOnline
-        ? HaDarkTheme.offline
-        : (isOn ? HaDarkTheme.online : HaDarkTheme.textSecondary);
-    final iconBg = !deviceOnline
-        ? HaDarkTheme.surfaceElevated
-        : (isOn ? HaDarkTheme.onlineSoft : HaDarkTheme.surfaceElevated);
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
-      decoration: BoxDecoration(
-        color: HaDarkTheme.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isOn && deviceOnline
-              ? HaDarkTheme.online.withValues(alpha: 0.45)
-              : HaDarkTheme.border,
+    final percent = (_dragValue ?? _currentPercent.toDouble()).clamp(0, 100).toDouble();
+    final canAdjust = widget.enabled && !widget.busy;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Icon(
+              Icons.brightness_6_outlined,
+              size: 18,
+              color: HaDarkTheme.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              '亮度 ${percent.round()}%',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: HaDarkTheme.textSecondary,
+              ),
+            ),
+            const Spacer(),
+            IconButton(
+              key: ValueKey('brightness-down-${widget.entityKey}'),
+              tooltip: '降低亮度',
+              visualDensity: VisualDensity.compact,
+              onPressed: canAdjust ? () => _step(-10) : null,
+              icon: const Icon(Icons.remove_circle_outline_rounded, size: 21),
+            ),
+            IconButton(
+              key: ValueKey('brightness-up-${widget.entityKey}'),
+              tooltip: '提高亮度',
+              visualDensity: VisualDensity.compact,
+              onPressed: canAdjust ? () => _step(10) : null,
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 21),
+            ),
+          ],
         ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: iconBg,
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: Icon(domainIcon(domain), color: badgeColor, size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.title,
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: HaDarkTheme.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${entityDomainLabel(domain)} · $statusText',
-                  softWrap: true,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: badgeColor,
-                  ),
-                ),
-                Text(
-                  item.entityId,
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: HaDarkTheme.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (isToggle)
-            Switch(
-              key: ValueKey('panel-switch-${item.deviceId}|${item.entityId}'),
-              value: isOn,
-              activeThumbColor: const Color(0xFF0B1C10),
-              activeTrackColor: HaDarkTheme.online,
-              inactiveThumbColor: HaDarkTheme.textSecondary,
-              inactiveTrackColor: HaDarkTheme.surfaceElevated,
-              onChanged: canToggle ? onToggle : null,
-            )
-          else
-            Container(
-              key: ValueKey('panel-status-${item.deviceId}|${item.entityId}'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: HaDarkTheme.surfaceElevated,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: HaDarkTheme.border),
-              ),
-              child: Text(
-                statusText,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: HaDarkTheme.textPrimary,
-                ),
-              ),
-            ),
-          PopupMenuButton<String>(
-            key: ValueKey('panel-menu-${item.deviceId}|${item.entityId}'),
-            color: HaDarkTheme.surfaceElevated,
-            icon: const Icon(Icons.more_vert_rounded, color: HaDarkTheme.textSecondary),
-            onSelected: (value) {
-              if (value == 'rename') {
-                onRename();
-              } else if (value == 'remove') {
-                onRemove();
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem<String>(value: 'rename', child: Text('重命名')),
-              PopupMenuItem<String>(value: 'remove', child: Text('移出面板')),
-            ],
-          ),
-        ],
-      ),
+        Slider(
+          key: ValueKey('brightness-slider-${widget.entityKey}'),
+          value: percent,
+          min: 0,
+          max: 100,
+          divisions: 20,
+          label: '${percent.round()}%',
+          onChanged: canAdjust
+              ? (value) => setState(() => _dragValue = value)
+              : null,
+          onChangeEnd: canAdjust
+              ? (value) {
+                  setState(() => _dragValue = null);
+                  _commitPercent(value);
+                }
+              : null,
+        ),
+      ],
     );
   }
 }
 
-class _DeviceOverviewCard extends StatelessWidget {
-  const _DeviceOverviewCard({
-    super.key,
-    required this.device,
-    required this.selected,
-    required this.panelCount,
-    required this.entityCount,
-    required this.onSelect,
+class _NumberControl extends StatefulWidget {
+  const _NumberControl({
+    required this.entityKey,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.step,
+    required this.enabled,
+    required this.busy,
+    required this.onChanged,
   });
 
-  final RelayDevice device;
-  final bool selected;
-  final int panelCount;
-  final int entityCount;
-  final VoidCallback onSelect;
+  final String entityKey;
+  final double? value;
+  final double min;
+  final double max;
+  final double step;
+  final bool enabled;
+  final bool busy;
+  final Future<void> Function(double value) onChanged;
+
+  @override
+  State<_NumberControl> createState() => _NumberControlState();
+}
+
+class _NumberControlState extends State<_NumberControl> {
+  double? _dragValue;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: HaDarkTheme.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: selected ? HaDarkTheme.accent : HaDarkTheme.border,
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: device.online
-                  ? HaDarkTheme.onlineSoft
-                  : HaDarkTheme.surfaceElevated,
-              borderRadius: BorderRadius.circular(13),
+    final hasRange = widget.max > widget.min;
+    final current = (widget.value ?? widget.min).clamp(widget.min, widget.max).toDouble();
+    final value = (_dragValue ?? current).clamp(widget.min, widget.max).toDouble();
+    final canAdjust = widget.enabled && !widget.busy && hasRange;
+    final span = widget.max - widget.min;
+    final divisions = widget.step > 0
+        ? (span / widget.step).round().clamp(1, 1000)
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Icon(
+              Icons.linear_scale_rounded,
+              size: 18,
+              color: HaDarkTheme.textSecondary,
             ),
-            child: Icon(
-              Icons.home_work_outlined,
-              color: device.online ? HaDarkTheme.online : HaDarkTheme.offline,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  device.name,
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: HaDarkTheme.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${device.deviceId} · 面板 $panelCount 项 · 缓存实体 $entityCount 个',
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: HaDarkTheme.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              _StatusTag(online: device.online),
-              const SizedBox(height: 6),
-              TextButton(
-                onPressed: onSelect,
-                child: Text(selected ? '当前面板' : '切换面板'),
+            const SizedBox(width: 6),
+            Text(
+              '当前 ${_formatNumber(widget.value ?? widget.min)}${widget.value == null ? '' : ''}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: HaDarkTheme.textSecondary,
               ),
-            ],
+            ),
+          ],
+        ),
+        if (hasRange)
+          Slider(
+            key: ValueKey('number-slider-${widget.entityKey}'),
+            value: value,
+            min: widget.min,
+            max: widget.max,
+            divisions: divisions,
+            label: _formatNumber(value),
+            onChanged: canAdjust
+                ? (next) => setState(() => _dragValue = next)
+                : null,
+            onChangeEnd: canAdjust
+                ? (next) {
+                    setState(() => _dragValue = null);
+                    widget.onChanged(next);
+                  }
+                : null,
           ),
-        ],
-      ),
+      ],
     );
   }
 }
 
-class _LibraryEntityTile extends StatelessWidget {
-  const _LibraryEntityTile({
-    super.key,
-    required this.entityId,
+class _SelectControl extends StatelessWidget {
+  const _SelectControl({
+    required this.entityKey,
     required this.state,
-    required this.inPanel,
-    required this.onToggle,
+    required this.enabled,
+    required this.busy,
+    required this.onChanged,
   });
 
-  final String entityId;
+  final String entityKey;
   final EntityState? state;
-  final bool inPanel;
-  final VoidCallback onToggle;
+  final bool enabled;
+  final bool busy;
+  final Future<void> Function(String option) onChanged;
 
   @override
   Widget build(BuildContext context) {
-    final domain = entityDomain(entityId);
-    final kindLabel = isToggleEntity(entityId) ? '自动开关' : '自动状态';
+    final options = <String>[];
+    for (final option in state?.options ?? const <String>[]) {
+      if (!options.contains(option)) options.add(option);
+    }
+    final current = state?.currentOption;
+    if (current != null && !options.contains(current)) options.add(current);
+    if (options.isEmpty) {
+      return const Text(
+        '没有可选选项',
+        style: TextStyle(fontSize: 12, color: HaDarkTheme.textSecondary),
+      );
+    }
+    final canChange = enabled && !busy && current != null;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      height: 46,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: HaDarkTheme.surfaceElevated,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: inPanel
-              ? HaDarkTheme.accent.withValues(alpha: 0.6)
-              : HaDarkTheme.border,
-        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: HaDarkTheme.border),
       ),
-      child: Row(
-        children: [
-          Icon(domainIcon(domain), size: 20, color: HaDarkTheme.accent),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  defaultEntityTitle(entityId, state),
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: HaDarkTheme.textPrimary,
-                  ),
-                ),
-                Text(
-                  '$entityId · $kindLabel · ${entityStateLabel(state)}',
-                  softWrap: true,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: HaDarkTheme.textSecondary,
-                  ),
-                ),
-              ],
-            ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          key: ValueKey('select-$entityKey'),
+          value: current != null && options.contains(current) ? current : null,
+          isExpanded: true,
+          dropdownColor: HaDarkTheme.surfaceElevated,
+          borderRadius: BorderRadius.circular(12),
+          hint: Text(
+            '选择${entityDomainLabel(entityDomain(entityKey))}',
+            style: const TextStyle(fontSize: 13),
           ),
-          const SizedBox(width: 6),
-          FilledButton.tonal(
-            key: ValueKey('library-toggle-$entityId'),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 34),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              backgroundColor:
-                  inPanel ? HaDarkTheme.accentSoft : HaDarkTheme.surface,
-              foregroundColor:
-                  inPanel ? HaDarkTheme.accent : HaDarkTheme.textPrimary,
-            ),
-            onPressed: onToggle,
-            child: Text(inPanel ? '已加入' : '加入'),
-          ),
-        ],
+          items: [
+            for (final option in options)
+              DropdownMenuItem<String>(
+                value: option,
+                child: Text(option, style: const TextStyle(fontSize: 13)),
+              ),
+          ],
+          onChanged: canChange
+              ? (value) {
+                  if (value != null && value != current) onChanged(value);
+                }
+              : null,
+        ),
       ),
     );
   }
 }
 
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.title,
-    required this.subtitle,
-    required this.children,
-  });
+class _SurfaceCard extends StatelessWidget {
+  const _SurfaceCard({required this.child, this.padding = const EdgeInsets.all(16)});
 
-  final String title;
-  final String subtitle;
-  final List<Widget> children;
+  final Widget child;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: padding,
       decoration: BoxDecoration(
         color: HaDarkTheme.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: HaDarkTheme.border),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 15.5,
-              fontWeight: FontWeight.w700,
-              color: HaDarkTheme.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            subtitle,
-            style: const TextStyle(
-              fontSize: 12,
-              color: HaDarkTheme.textSecondary,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 14),
-          ...children,
-        ],
-      ),
+      child: child,
     );
   }
 }
 
-class _KvRow extends StatelessWidget {
-  const _KvRow({required this.label, required this.value});
+class _IconBox extends StatelessWidget {
+  const _IconBox({required this.icon, this.size = 36, this.active = false});
 
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 84,
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 12.5,
-                color: HaDarkTheme.textSecondary,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              softWrap: true,
-              style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: HaDarkTheme.textPrimary,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatusTag extends StatelessWidget {
-  const _StatusTag({required this.online});
-
-  final bool online;
+  final IconData icon;
+  final double size;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      width: size,
+      height: size,
       decoration: BoxDecoration(
-        color: online ? HaDarkTheme.onlineSoft : HaDarkTheme.surfaceElevated,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: online
-              ? HaDarkTheme.online.withValues(alpha: 0.45)
-              : HaDarkTheme.border,
-        ),
+        color: active ? HaDarkTheme.onlineSoft : HaDarkTheme.accentSoft,
+        borderRadius: BorderRadius.circular(size * 0.3),
       ),
-      child: Text(
-        online ? '在线' : '离线',
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: online ? HaDarkTheme.online : HaDarkTheme.offline,
-        ),
+      child: Icon(
+        icon,
+        size: size * 0.52,
+        color: active ? HaDarkTheme.online : HaDarkTheme.accent,
       ),
     );
   }
 }
 
-class _FilterChip extends StatelessWidget {
-  const _FilterChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({required this.label, required this.color});
 
   final String label;
-  final bool selected;
-  final VoidCallback onTap;
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? HaDarkTheme.accentSoft : HaDarkTheme.surface,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? HaDarkTheme.accent : HaDarkTheme.border,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
           ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: selected ? HaDarkTheme.accent : HaDarkTheme.textSecondary,
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
 }
 
-class _BannerCard extends StatelessWidget {
-  const _BannerCard({
-    super.key,
+class _NoticeBanner extends StatelessWidget {
+  const _NoticeBanner({
+    required this.icon,
+    required this.message,
     required this.color,
-    required this.bgColor,
-    required this.text,
-    required this.actionLabel,
-    this.actionKey,
-    required this.onAction,
+    this.actionLabel,
+    this.onAction,
   });
 
+  final IconData icon;
+  final String message;
   final Color color;
-  final Color bgColor;
-  final String text;
-  final String actionLabel;
-  final Key? actionKey;
+  final String? actionLabel;
   final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(Icons.error_outline_rounded, color: color, size: 19),
+          Icon(icon, size: 19, color: color),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              text,
-              style: TextStyle(fontSize: 12.5, color: color, height: 1.35),
-            ),
+            child: Text(message, style: const TextStyle(fontSize: 12.5)),
           ),
-          TextButton(
-            key: actionKey,
-            onPressed: onAction,
-            child: Text(actionLabel, style: TextStyle(color: color)),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _InfoStrip extends StatelessWidget {
-  const _InfoStrip({
-    required this.text,
-    required this.trailingLabel,
-    required this.onTrailingTap,
-  });
-
-  final String text;
-  final String trailingLabel;
-  final VoidCallback? onTrailingTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-      decoration: BoxDecoration(
-        color: HaDarkTheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: HaDarkTheme.border),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              text,
-              style: const TextStyle(
-                fontSize: 12,
-                color: HaDarkTheme.textSecondary,
+          if (actionLabel != null)
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(0, 36),
               ),
+              child: Text(actionLabel!),
             ),
-          ),
-          TextButton(onPressed: onTrailingTap, child: Text(trailingLabel)),
         ],
       ),
     );
   }
 }
 
-class _EmptyCard extends StatelessWidget {
-  const _EmptyCard({
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({
     required this.icon,
     required this.title,
-    required this.subtitle,
+    required this.message,
     this.actionLabel,
-    this.actionKey,
     this.onAction,
   });
 
   final IconData icon;
   final String title;
-  final String subtitle;
+  final String message;
   final String? actionLabel;
-  final Key? actionKey;
   final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
-      decoration: BoxDecoration(
-        color: HaDarkTheme.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: HaDarkTheme.border),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, size: 42, color: HaDarkTheme.textSecondary),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: HaDarkTheme.textPrimary,
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(28, 24, 28, 40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                color: HaDarkTheme.accentSoft,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Icon(icon, size: 31, color: HaDarkTheme.accent),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 12.5,
-              color: HaDarkTheme.textSecondary,
-              height: 1.5,
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
-          ),
-          if (actionLabel != null && onAction != null) ...[
-            const SizedBox(height: 14),
-            FilledButton(
-              key: actionKey,
-              onPressed: onAction,
-              child: Text(actionLabel!),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.55,
+                color: HaDarkTheme.textSecondary,
+              ),
             ),
+            if (actionLabel != null) ...[
+              const SizedBox(height: 16),
+              FilledButton.tonal(
+                key: const ValueKey('empty-state-action'),
+                onPressed: onAction,
+                child: Text(actionLabel!),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
+}
+
+String _two(int value) => value.toString().padLeft(2, '0');
+
+String _formatNumber(double value) {
+  if (value == value.roundToDouble()) return value.round().toString();
+  return value
+      .toStringAsFixed(2)
+      .replaceFirst(RegExp(r'0+$'), '')
+      .replaceFirst(RegExp(r'\.$'), '');
 }

@@ -4,12 +4,12 @@
 [![Build Android demo APK](https://github.com/thedongcc/ha-relay/actions/workflows/build-app.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-app.yml)
 [![Build relay server](https://github.com/thedongcc/ha-relay/actions/workflows/build-server.yml/badge.svg)](https://github.com/thedongcc/ha-relay/actions/workflows/build-server.yml)
 
-每台 HAOS 安装一个加载项，主动连接你自己的中继服务器；Android App 填服务器地址并用账号密码登录后，可以看到在线设备的**全部实体**，并开关灯、开关、风扇等设备。HAOS 不需要公网 IP，也不用在路由器上开端口。
+每台 HAOS 安装一个加载项，主动连接你自己的中继服务器；Android App 在设置中填服务器地址和账号密码后，可以在控制面板按需管理在线设备的**全部实体**，并开关灯、调节亮度、修改数值/选项、触发按钮和场景。HAOS 不需要公网 IP，也不用在路由器上开端口。
 
 - **GitHub 仓库**：<https://github.com/thedongcc/ha-relay>
 - **HAOS 加载项仓库地址**：`https://github.com/thedongcc/ha-relay`
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`
-- **当前版本**：服务器 `2.1.0`、加载项 `0.4.0`、Android App `1.7.0+9`
+- **当前版本**：服务器 `2.2.0`、加载项 `0.5.0`、Android App `1.8.0+10`
 - **项目进度与需求历史**：[docs/project-summary.md](docs/project-summary.md)；初版方案见 [docs/solution.md](docs/solution.md)（部分设计已被简化版取代）
 
 ![HA Relay 服务器网页监控台](docs/images/dashboard.png)
@@ -21,15 +21,13 @@
 | 必须手动拼 `http(s)://`、强制 HTTPS/WSS | App 服务器地址直接填 `IP:端口` 或域名，默认 `http://`；服务器 Compose 直接映射端口，没有 SSL 证书也能连 |
 | 每台设备/每个用户/管理员各一套随机 token | App 和网页监控台共用一组**用户名 + 密码**（默认 `admin` / `admin123`，可在 `.env` 修改），登录后换取临时会话 |
 | 加载项要填 `device_id`、`device_token`、`allowed_entities` | 加载项**只需填服务器地址**（可选填设备名称）；设备 ID 自动生成并保存在 `/data/device_id` |
-| 手写实体白名单，只支持灯和开关 | 加载项不再需要白名单，App 自动读取在线设备的全部实体；命令支持任意 `<域>.<服务>`，界面可开关灯、开关、风扇、`input_boolean`，其余实体显示状态 |
+| 手写实体白名单，只支持灯和开关 | 加载项无需填写实体列表，默认同步全部实体；App 可按需加入全部实体，支持灯/开关切换、灯光亮度、数值滑块、下拉选项、按钮/场景/脚本，其余实体只读显示 |
 | bootstrap 文件、管理员 token、权限表、Caddy、多脚本 | 部署只剩一个 relay 容器：`docker-compose.yml` + `.env`；登录账号在 `.env` 配置，设备连上即自动注册，不需要 bootstrap |
-| 输入框弹安全键盘 | 连接页地址、用户名、密码全部使用普通明文输入框（`obscureText: false`、`TextInputType.text`），密码不隐藏、不触发密码输入类型 |
-| 实体太多、找不到要控制的设备 | App 提供“我的面板”和“全部实体”：用户可创建分类，把实体添加为**开关**或**状态显示**并设置显示名；全部实体默认不铺开，可按设备筛选或搜索实体名称 / `entity_id` / 设备名；配置保存在本机 SQLite 数据库；已移除单独的“快捷示例 · 一键开关灯”卡片 |
-| 每次都要重新输入地址和密码、没有记忆 | 登录信息（服务器地址、用户名、密码、会话）保存在本机私有 SQLite 数据库；启动时直接显示“正在自动登录…”并进入页面，不再显示/要求填写登录表单；自动登录网络失败时预填保存的全部内容，点一次即可重试；只有退出登录才清除密码和账号会话 |
-| 一直自动同步设备数量 | 改为**手动同步**：进入设备页不自动请求服务器；点“同步”或下拉刷新才拉取设备在线状态与全部实体，并保存到本地；重启直接显示本地缓存和上次同步时间 |
-| 名称太长显示不全、看不出 HAOS 在不在线 | 超长设备名/控件名/实体名自动换行完整显示；顶部增加 HAOS 设备状态条（绿点“在线”/灰点“离线”），每个控件也显示所属 HAOS 在线状态，离线设备的开关自动禁用 |
-| 安全键盘 | 登录页三个输入框均为普通明文文本类型并开启常规联想/纠错，避免被输入法误判为密码框；如手机系统自身强制“安全键盘”，请按页面提示在输入法设置里关闭“安全键盘/密码安全输入” |
-| 两边 UI 太丑 | **Flutter App** 引入 `flex_color_scheme`（Material 3 主题）并重设计登录页、渐变同步卡片、胶囊标签页、控件卡片与实体列表（可选替代库：`shadcn_ui`、`forui`、`fluent_ui`，需更高 Flutter 版本）；**服务器监控台**用 **Tailwind CSS 4** 本地编译 CSS（不引用 CDN，离线可用）重设计登页、统计卡片、设备卡片与筛选控件 |
+| 输入框弹安全键盘、面板入口太深 | 独立登录页已移除，打开 App 直接进入“面板 / 设备 / 设置”；服务器地址、用户名、密码只在“设置”中填写，均为普通明文输入框；控制面板顶部直接提供“管理实体”，按 HAOS 自动匹配控件，不再需要预先配置实体库 |
+| 每次都要重新输入地址和密码、没有记忆 | 登录信息（服务器地址、用户名、密码、会话）保存在本机私有 SQLite 数据库；启动直接显示缓存面板，并在后台自动登录刷新会话；首次使用在设置里保存一次即可 |
+| 一直自动同步设备状态 | **手动同步**：点控制面板的“立即同步”按钮才拉取设备在线状态与全部实体，并保存到本地；重启直接显示本地缓存和上次同步时间 |
+| 看不出 HAOS 在不在线 | 控制面板显示当前 HAOS 在线/离线状态，顶部可切换多台设备；离线设备的控件自动禁用；“设备”页汇总总数与在线数 |
+| 两边 UI 太丑 | **Flutter App** 采用 Material 3 深色 HA 风格、卡片化控件与底部导航；**服务器监控台**用 **Tailwind CSS 4** 本地编译 CSS（不引用 CDN，离线可用），显示统计卡片、设备在线状态与筛选搜索 |
 | HAOS 侧边栏/权限/配置 | 加载项启用 **ingress 侧边栏面板**（`ingress: true`、`ingress_port: 8099`、`panel_title: HA Relay`、`panel_admin: true` 仅管理员可见）；面板可查看中继连接状态/设备 ID/错误信息，并直接配置 `relay_url`、`device_name`、**只读模式 `read_only`**、**允许的实体域 `allowed_domains`**（留空=全部）；保存后写入 `/data/options.json`、尝试经 Supervisor API 持久化并**立即重连生效**，无需重启加载项 |
 
 > HTTP 明文只适合局域网/测试。如果要暴露到公网，请自行在服务器前加 Nginx/Caddy 等提供 HTTPS，并在 App 中填 `https://` 地址。
@@ -40,7 +38,7 @@
    ```text
    https://github.com/thedongcc/ha-relay
    ```
-2. 刷新加载项商店，找到 **HA Relay Bridge**（版本 `0.3.0`），点击 **安装**。
+2. 刷新加载项商店，找到 **HA Relay Bridge**（版本 `0.5.0`），点击 **安装**（已安装旧版请在加载项详情页点 **更新**）。
 3. 打开 **配置**，只需要填：
    | 选项 | 示例 | 说明 |
    |---|---|---|
@@ -50,7 +48,7 @@
    | `allowed_domains` | 空 | 可选权限：逗号分隔的实体域白名单（如 `light,switch,sensor`）；留空允许全部域，填写后只同步/控制这些域的实体 |
 4. 保存并 **启动**。加载项第一次启动时会生成类似 `ha_1a2b3c4d` 的设备 ID 并保存在 `/data/device_id`（之后重启保持不变）。日志出现 `connected to relay device_id=...` 即连接成功，无需重启服务器，设备会自动出现在 App 和监控台里。
 5. 启动后 Home Assistant 左侧边栏会出现 **HA Relay** 管理面板（管理员可见）：可查看中继连接状态、设备 ID、最近错误，并在线修改上述配置与权限；保存后立即写入配置并重连中继（若 Supervisor API 不可用会提示仅写入本地 `/data/options.json`）。如果没看到侧边栏入口，刷新浏览器或在“设置 → 加载项”打开 HA Relay Bridge 页面手动进入。
-5. 启动时加载项会读取本机 Home Assistant 的全部实体；App 打开或刷新设备页时会自动拉取最新实体列表。
+6. 在 App 控制面板点 **立即同步** 时，加载项会读取本机 Home Assistant 的全部实体并返回给 App。
 
 不需要 `device_token`，不需要 `allowed_entities`，不需要在服务器上预先登记设备。多台 HAOS 分别安装同一个加载项，各自填同一个服务器地址即可，每台会自动生成不同的设备 ID。
 
@@ -96,21 +94,23 @@ python demo/sim_ha.py --device-id ha_demo_002 --name "书房" \
 ### 3.4 安装 Android App 并使用
 
 - 从 [Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`（固定地址：`https://github.com/thedongcc/ha-relay/releases/latest/download/ha-relay-app-debug.apk`）。
-- 连接页填写：
+- **没有独立登录页**：打开 App 直接进入“面板 / 设备 / 设置”底部导航。首次使用（或更换服务器）到 **设置** 里填写服务器地址、用户名和密码，然后点 **保存并连接**。
   - **服务器地址**：直接填 `192.168.1.10:8080`（App 自动补成 `http://192.168.1.10:8080`）；也可以填完整 `http://` 或 `https://` 地址；如果误粘贴了 `/ws/bridge` 后缀也会自动去掉。
   - Android 模拟器访问电脑：`10.0.2.2:8080`。
   - USB 真机：可先执行 `adb reverse tcp:8080 tcp:8080`，再填 `127.0.0.1:8080`。
   - **用户名**：`admin`（默认已填好）。
   - **密码**：`admin123`（服务器 `.env` 中修改过就填新密码）。
-- **自动登录**：首次登录成功后，服务器地址、用户名、密码、会话令牌会保存到本机私有 SQLite 数据库；之后每次打开 App 直接显示“正在自动登录…”并进入设备页，无需再次填写。若网络暂时不可用，登录页会预填已保存的地址、用户名和密码，点一次按钮即可重试；若密码或会话失效，会清除失效密码/令牌并提示重输；退出登录会清除密码和令牌，只保留地址与用户名。
-- 登录成功后进入设备页（已移除单独的“快捷示例 · 一键开关灯”卡片）：
-  - **手动同步**：进入页面不会自动轮询/自动请求设备。页面顶部显示“上次同步 时间（已保存到本地）”或“尚未同步”，点“同步”按钮（或下拉刷新）才会调用 `listDevices` 并为每个在线设备调用一次 `states.list` 获取全部实体，然后保存到本地 SQLite 缓存；重启 App 直接显示本地缓存与上次同步时间；
-  - **HAOS 在线状态**：顶部有设备状态条，每个 HAOS 设备显示绿色圆点“在线”或灰色圆点“离线”；每个自定义控件也显示所属设备在线/离线状态，离线设备的开关控件自动禁用；
-  - **我的面板**：展示用户自己创建的控件。点“管理分类”可新建/重命名/删除分类（例如客厅、卧室）；每个控件可以是一个**开关**（显示 Switch，发送 `<域>.turn_on/off`）或一个**状态显示**（只展示当前状态/单位），并可设置显示名称和所属分类；面板顶部可按分类筛选或用搜索框搜索控件；
-  - **全部实体**：默认不铺开所有实体，只显示设备数/实体数提示；可选“全部设备”或某个设备，或在搜索框输入实体名称、`entity_id`、设备名查找；每条实体右侧的“+”会打开“添加控件”对话框，选择开关/状态显示、显示名称和分类；已创建控件的实体会显示编辑按钮；
-  - **长名称显示**：设备名、控件名、实体名都支持多行换行完整显示，不再被截断在单行；
-  - 设备离线、请求超时（默认 HTTP 超时 30 秒）、失败重试（复用同一 `request_id`）都有提示；同步/刷新失败保留已有缓存和状态。
-- **本地数据库**：使用 `sqflite` 在本机保存登录信息（地址、用户名、密码、会话）、分类、自定义控件、最近一次设备和实体状态缓存、上次同步时间；首次运行会从旧版数据库结构自动升级。
+- **自动登录**：保存成功后，服务器地址、用户名、密码和会话保存在本机私有 SQLite 数据库；以后启动直接在后台自动登录并刷新缓存，不再要求先经过登录页。凭据失效时保留已保存的地址和用户名，提示重新输入密码；只有主动退出才清除账号会话。
+- **实体管理**：进入“面板”后，点设备切换条选择当前 HAOS（顶部同时显示在线/离线），点 **管理实体** 打开搜索面板，按实体名或 `entity_id` 搜索并点“加入”/“移除”。所选实体按 HAOS 各自保存，不需要在服务器、加载项或 App 里写支持列表。
+- **同步与缓存**：进入页面不会自动轮询。点 **立即同步** 才会请求设备在线状态与全部实体（`states.list`），保存到本地 SQLite；重启先显示缓存和上次同步时间，离线设备的控件不可用。
+- **自动匹配控件**：
+  - 灯、开关、风扇、`input_boolean` 等提供开关按钮；
+  - 灯额外提供亮度控制：拖到 0 发送 `light.turn_off`，拖到 1–255 或点 −/+ 发送带 `brightness` 参数的 `light.turn_on`；
+  - `number` / `input_number` 使用滑块（按实体 `min`、`max`、`step` 向下取整步进），`select` / `input_select` 使用下拉选项；
+  - `button` 发送 `press`，`scene` 发送 `turn_on`，`script` 发送 `turn_on`；传感器、二进制传感器等只读显示状态和单位。
+- 输入框均为普通明文文本类型；连接/命令失败保留已有状态与操作选择，重试复用同一个 `request_id`；HTTP 默认超时 30 秒。
+- **需要配套的新版本**：扩展实体控件依赖服务器 `2.2.0` 和加载项 `0.5.0`（旧的加载项只理解开关类无参数命令；只更新 App 无法调节亮度或调用带参数的服务）。
+- **本地数据库**：使用 `sqflite` 保存登录信息、每台 HAOS 的面板实体选择、最近一次设备和实体状态缓存、上次同步时间。
 
 > **HAOS 加载项自动重连（0.3.2）**：加载项现在在网络断开、中继重启、心跳超时（默认 60 秒收不到中继消息判定为半开连接）或握手被拒绝时都会自动重连并采用指数退避（1–30 秒），不需要手动重启加载项。0.3.2 修复了 0.3.1 中 `config.yaml` 的无效 `watchdog: true`（Home Assistant 要求该键是 URL 字符串，布尔值会导致整个仓库加载失败、加载项搜不到）；如需进程异常退出后自动重启，可在加载项页面打开“看门狗（Watchdog）”开关。
 
@@ -137,10 +137,10 @@ flutter build apk --debug --dart-define=RELAY_BASE_URL=192.168.1.10:8080
 ### 3.5 运行测试
 
 ```bash
-# 服务器 + 加载项 + 监控台：32 个测试
+# 服务器 + 加载项 + 监控台：34 个测试
 cd server && python -m unittest discover -s tests -v
 
-# Flutter：静态检查 + 16 个测试
+# Flutter：静态检查 + 20 个测试
 cd app && flutter analyze && flutter test
 ```
 
@@ -195,7 +195,7 @@ bash scripts/reset-server.sh --yes
 
 脚本会停止并删除 relay 容器、删除 `relay_data` 卷（SQLite 设备记录）和 `.env`，然后重新运行 `setup-server.sh`。仓库源码不会被删除。已有真实数据时请先备份数据卷。
 
-**从旧版本升级**：新服务器启动时会自动把旧数据库结构（用户/权限/设备 token 表）替换为只含设备的简单表，旧 token、白名单和用户记录会被丢弃；旧设备会因为没有有效身份而无法再连接，升级后请把 HAOS 加载项配置改成只填 `relay_url`（新版本加载项 0.3.0 需要更新后生效），设备重新连上即自动注册；App 和网页监控台改用 `.env` 的账号密码登录。升级前如果保留了旧 `.env` 里的 `RELAY_ADMIN_TOKEN` 等变量，它们会被忽略，请补充 `RELAY_USERNAME`、`RELAY_PASSWORD`、`RELAY_PORT`（旧模板升级可用新 `.env.example` 对照，或直接重置）。
+**从旧版本升级**：新服务器启动时会自动把旧数据库结构（用户/权限/设备 token 表）替换为只含设备的简单表，旧 token、白名单和用户记录会被丢弃；旧设备会因为没有有效身份而无法再连接，升级后请把 HAOS 加载项更新到当前版本（`0.5.0`；配置只需保留 `relay_url`），设备重新连上即自动注册；App 和网页监控台使用 `.env` 的账号密码登录。升级前如果保留了旧 `.env` 里的 `RELAY_ADMIN_TOKEN` 等变量，它们会被忽略，请补充 `RELAY_USERNAME`、`RELAY_PASSWORD`、`RELAY_PORT`（旧模板升级可用新 `.env.example` 对照，或直接重置）。
 
 ### 4.5 环境变量一览
 
@@ -238,11 +238,14 @@ bash scripts/reset-server.sh --yes
 命令请求体示例：
 
 ```json
-{"request_id":"a1b2c3d4e5f60718a1b2c3d4e5f60718","action":"light.turn_on","entity_id":"light.kitchen"}
+{"request_id":"a1b2c3d4e5f60718a1b2c3d4e5f60718","action":"light.turn_on","entity_id":"light.kitchen","brightness":180}
+{"request_id":"a1b2c3d4e5f60718a1b2c3d4e5f60718","action":"number.set_value","entity_id":"number.demo_level","value":42.5}
+{"request_id":"a1b2c3d4e5f60718a1b2c3d4e5f60718","action":"select.select_option","entity_id":"select.demo_mode","option":"eco"}
 {"request_id":"a1b2c3d4e5f60718a1b2c3d4e5f60718","action":"states.list"}
 ```
 
 - `action` 可为 `state.get`、`states.list`（不需要 `entity_id`）或任意 `<域>.<服务>`（例如 `fan.turn_on`、`homeassistant.toggle`）；`entity_id` 必须符合 Home Assistant 实体 ID 格式。
+- 带参数的三个动作有字段白名单：`light.turn_on` 可带 `brightness`（1–255 的整数，开灯并设置亮度）；`number.set_value` / `input_number.set_value` 可带 `value`（有限数值）；`select.select_option` / `input_select.select_option` 可带 `option`（非空字符串）。参数不匹配返回 `422 unsupported_parameter` / `invalid_*`。
 - 设备离线：`503 device_offline`；等待设备超时：`504 device_timeout`；未知设备：`404 device_not_found`；设备执行失败：`502 device_error`（带 `device_code`）；参数错误：`422`；请求体不是 JSON：`400`。
 - `request_id` 8–64 位字母数字下划线连字符，用于短时幂等（默认 60 秒）和执行中冲突检测（`409 request_in_progress`）。
 
@@ -264,16 +267,16 @@ ha-relay-demo/
 │   ├── dashboard_src/               Tailwind CSS 4 源文件（input.css、package.json）
 │   ├── Dockerfile                   服务器镜像（GitHub Actions 构建并推送 GHCR）
 │   ├── demo/sim_ha.py               本地模拟 HAOS bridge
-│   └── tests/                       服务器、加载项、监控台测试（32 个）
-├── ha_relay_bridge/                 根级 HAOS 加载项（版本 0.4.0，自动重连 + ingress 侧边栏）
+│   └── tests/                       服务器、加载项、监控台测试（34 个）
+├── ha_relay_bridge/                 根级 HAOS 加载项（版本 0.5.0，自动重连 + ingress 侧边栏）
 │   ├── config.yaml                  HAOS 加载项清单与选项（relay_url、device_name、read_only、allowed_domains、ingress）
 │   ├── ingress.py / runtime.py / panel.html   侧边栏 HTTP 服务、运行时热重载与权限控制
 │   ├── Dockerfile / requirements.txt
 │   └── README.md / CHANGELOG.md
-├── app/                             Flutter Android App（版本 1.7.0+9）
+├── app/                             Flutter Android App（版本 1.8.0+10）
 │   ├── lib/                         main / relay_app / devices_page / relay_api / models / store / sqlite_store
 │   ├── android/                     INTERNET 权限、允许明文 HTTP 的网络安全配置
-│   └── test/                        API 与组件测试（31 个）
+│   └── test/                        API 与组件测试（20 个）
 ├── docs/
 │   ├── project-summary.md           进度、历史与需求总结
 │   └── solution.md                  初版方案与路线（部分内容已被简化版取代）
@@ -285,16 +288,16 @@ ha-relay-demo/
 - **HTTP 明文**：默认部署和加载项连接都是明文 HTTP/WS，账号密码、会话令牌和控制指令可被同网络嗅探。仅适合家庭局域网/测试；公网使用请自行加 HTTPS 反向代理并限制端口访问。
 - **单一账号**：所有登录者共享一套用户名/密码，没有多用户、注册、找回密码、权限隔离；设备对登录用户全部可见。
 - **设备无身份校验**：加载项连接只需要 `device_id` 和名称，没有设备 token；知道地址的人可以冒充设备 ID 连接（会替换现有连接）。仅适合可信测试环境。
-- **动作范围**：登录用户可调用任意 `<域>.<服务>` 作用于任意实体（需要加载项能访问 HA Core API），不是白名单模式；App 界面只对 `light`/`switch`/`fan`/`input_boolean` 提供开关，其他动作可通过 API 调用。
+- **动作范围**：登录用户可调用任意 `<域>.<服务>` 作用于任意实体（需要加载项能访问 HA Core API），不是白名单模式；App 界面自动提供开关、亮度、数值、下拉选项、按钮/场景/脚本控件，其他动作可通过 API 调用。需要更严格权限时可在加载项开启 `read_only` 或设置 `allowed_domains`。
 - **单进程中继**：在线表、等待中的响应和幂等缓存都在内存，不支持多实例水平扩展。
-- **未实现**：实时状态推送/订阅（当前为 App 轮询 `states.list`）、离线命令队列、推送通知、带参数的复杂服务（调光、空调模式等）、多账号管理。
-- **App 不保存登录状态**：地址、用户名、密码与会话都在内存中，重启 App 需重新登录；密码输入框为普通明文（按需求不使用安全键盘/隐藏）。
-- **未在本机实机验收**：Docker/Compose 在真实 Ubuntu 上的完整流程、真实 HAOS 加载项安装/更新/连接、真实 Android 手机上的键盘与操作路径都需要在对应设备上确认；本机只运行了 Python 测试、Flutter 测试与静态检查，CI 会构建镜像和 APK。
+- **未实现**：实时状态推送/订阅（当前只在点“立即同步”时拉取 `states.list`）、离线命令队列、推送通知、空调模式/颜色温度等更多带参数服务、多账号管理。
+- **本地明文凭据**：地址、用户名、密码与会话保存在 App 私有 SQLite 中以便自动登录；输入框按需求使用普通明文类型，不隐藏密码。请勿在不可信设备上长期保留管理员密码。
+- **实机范围**：Docker/Compose 在真实 Ubuntu 上的完整流程、真实 HAOS 加载项安装/更新/连接、真实 Android 手机上的输入法和控件操作路径都需要在对应设备上确认；本机运行 Python/Flutter 测试与静态检查，CI 构建镜像和 APK。
 
 ## 验证记录
 
-- 本机 Python：`cd server && python -m unittest discover -s tests -v` → **26 个测试通过**；覆盖账号登录、会话校验、设备自动注册、`states.list`、任意服务动作、参数校验、未知/离线/超时、幂等与 TTL、连接替换、心跳超时、hello 拒绝与旧数据库迁移、加载项配置/URL 归一化、加载项心跳接收超时触发重连、握手拒绝后持续重试、真实加载项代码 + 假 HA API 的端到端调用、网页监控台页面与会话鉴权等。
-- 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **31 个测试通过**；覆盖裸地址补全、登录信息（含密码）保存与自动登录、会话/密码失效清除、自动登录网络失败后预填重试、分类管理、把实体添加为开关/状态显示、面板开关发送命令、实体与控件搜索、设备筛选、本地存储持久化、手动同步与本地缓存、同步失败保留缓存、HAOS 在线/离线指示与离线禁用、长名称换行、移除快捷示例、超时重试、普通明文键盘等。
+- 本机 Python：`cd server && python -m unittest discover -s tests -v` → **34 个测试通过**；覆盖账号登录、会话校验、设备自动注册、`states.list`、服务动作与 `brightness` / `value` / `option` 参数校验、未知/离线/超时、幂等与 TTL、连接替换、心跳超时、hello 拒绝与旧数据库迁移、加载项配置/URL 归一化、加载项心跳与重连、真实加载项代码 + 假 HA API 的端到端参数转发、网页监控台页面与会话鉴权等。
+- 本机 Flutter：`flutter analyze` 无问题；`flutter test` → **20 个测试通过**；覆盖裸地址补全、直接进入控制面板、设置中的明文输入框与保存连接、自动登录/缓存恢复、按 HAOS 管理实体、灯光亮度、数值滑块、下拉选项、按钮/场景操作、失败重试复用 `request_id`、在线/离线指示、手动同步与缓存等。
 - 简化版 CI（提交 `bfb64bd`，2026-12-29）：
   - 服务器镜像工作流 **Build HA Relay Server** 成功（run [`52435194109`](https://github.com/thedongcc/ha-relay/actions/runs/52435194109)）：Python 测试、构建并推送 `ghcr.io/thedongcc/ha-relay:2.0.0` 与 `:latest`、容器内登录 + `overview` 冒烟测试。
   - 加载项工作流 **Build HA Relay Bridge** 成功（run [`52435194197`](https://github.com/thedongcc/ha-relay/actions/runs/52435194197)）：构建并发布 `0.3.0` 多架构镜像。

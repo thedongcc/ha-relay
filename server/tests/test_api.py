@@ -314,6 +314,93 @@ class RelayApiTests(RelayTestCase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200, data)
         self.assertEqual(len(bridge.requests), 1)
 
+    async def test_parameter_validation_and_forwarding(self) -> None:
+        bridge = await self.connect_bridge()
+
+        invalid_cases = [
+            (
+                {"action": "switch.turn_on", "entity_id": "light.demo_kitchen", "brightness": 128},
+                "unsupported_parameter",
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": 0},
+                "invalid_brightness",
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": 256},
+                "invalid_brightness",
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": True},
+                "invalid_brightness",
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": "128"},
+                "invalid_brightness",
+            ),
+            (
+                {"action": "number.set_value", "entity_id": "number.level", "value": True},
+                "invalid_value",
+            ),
+            (
+                {"action": "select.select_option", "entity_id": "select.mode", "option": ""},
+                "invalid_option",
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "option": "x"},
+                "unsupported_parameter",
+            ),
+        ]
+        for index, (fields, expected_code) in enumerate(invalid_cases):
+            body = {"request_id": f"req-param-invalid-{index:04d}", **fields}
+            with self.subTest(expected_code=expected_code, fields=fields):
+                status, data, _ = await self.post_command(body)
+                self.assertEqual(status, 422, data)
+                self.assertEqual(data["error"]["code"], expected_code)
+        self.assertEqual(bridge.requests, [])
+
+        valid_cases = [
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": 128},
+                {"brightness": 128},
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": 1},
+                {"brightness": 1},
+            ),
+            (
+                {"action": "light.turn_on", "entity_id": "light.demo_kitchen", "brightness": 255},
+                {"brightness": 255},
+            ),
+            (
+                {"action": "number.set_value", "entity_id": "number.level", "value": 42.5},
+                {"value": 42.5},
+            ),
+            (
+                {"action": "input_number.set_value", "entity_id": "input_number.level", "value": 3},
+                {"value": 3},
+            ),
+            (
+                {"action": "select.select_option", "entity_id": "select.mode", "option": "sleep"},
+                {"option": "sleep"},
+            ),
+            (
+                {"action": "input_select.select_option", "entity_id": "input_select.mode", "option": "eco"},
+                {"option": "eco"},
+            ),
+        ]
+        for index, (fields, expected_params) in enumerate(valid_cases):
+            with self.subTest(fields=fields):
+                status, data, _ = await self.post_command(
+                    {"request_id": f"req-param-valid-{index:04d}", **fields}
+                )
+                self.assertEqual(status, 200, data)
+                wire = bridge.requests[-1]
+                for key, value in expected_params.items():
+                    self.assertEqual(wire[key], value)
+                self.assertEqual(wire["action"], fields["action"])
+                self.assertEqual(wire["entity_id"], fields["entity_id"])
+
     async def test_unknown_device_and_offline_errors(self) -> None:
         body = {
             "request_id": "req-unknown-0001",

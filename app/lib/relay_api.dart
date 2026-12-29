@@ -199,6 +199,9 @@ class RelayApiClient {
     required String action,
     required String entityId,
     String? requestId,
+    int? brightness,
+    num? value,
+    String? option,
   }) async {
     final id = requestId ?? generateRequestId();
     final response = await _send(
@@ -209,6 +212,9 @@ class RelayApiClient {
           'request_id': id,
           'action': action,
           'entity_id': entityId,
+          'brightness': ?brightness,
+          'value': ?value,
+          'option': ?option,
         }),
       ),
     );
