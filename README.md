@@ -11,6 +11,7 @@
 - **Android 安装包**：从 [GitHub Releases](https://github.com/thedongcc/ha-relay/releases/latest) 下载 `ha-relay-app-debug.apk`（Debug 签名，仅用于演示）。
 - **Ubuntu/Docker 服务器部署**：见 [第 4 节](#4-在-ubuntu-2404-服务器上部署ghcr-镜像--caddy-自动-https)；首次运行一个交互脚本，之后更新也只需一条命令。
 - **方案说明**：[docs/solution.md](docs/solution.md)
+- **项目进度、历史与最新需求总结**：[docs/project-summary.md](docs/project-summary.md)（截至 2026-12-29；其中最新简化要求尚未实现）
 
 ![HA Relay 服务器网页监控台：2 台设备，1 台在线，1 台离线](docs/images/dashboard.png)
 
