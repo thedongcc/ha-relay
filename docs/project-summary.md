@@ -210,6 +210,8 @@ HAOS 加载项 ha_relay_bridge 0.3.0
   - 加载项 run [52457755997](https://github.com/thedongcc/ha-relay/actions/runs/52457755997)，发布 `ha-relay-bridge:0.4.0` 多架构镜像。
   - 服务器 run [52457755802](https://github.com/thedongcc/ha-relay/actions/runs/52457755802)，32 个 Python 测试通过并发布 `ha-relay:2.1.0`。
 - App 1.7.0（提交 `32111a9` / 远端 `be434e8`，2026-12-29）Android run [52484536260](https://github.com/thedongcc/ha-relay/actions/runs/52484536260) 成功，发布 [app-v1.7.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.7.0)，APK 144,844,008 字节，SHA-256 `e2b7312b088d8276dc54b29ee7fb7586da1d6749ab3f581bcd5499aeb016ce56`；本机 `aapt2` 校验 `versionName=1.7.0`/`versionCode=9`，`apksigner` 校验通过，固定更新证书 SHA-256 `46332462b629d5bc119a876f81c6b566a605349ecb99f858444434df22ef99cb`。
+- App 1.8.0（本地提交 `cc22394` / 远端 `0af2951`，2026-12-29）：Python 34 个、Flutter 20 个测试通过，服务器/加载项/Android 三个工作流成功，发布 [app-v1.8.0](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.8.0)，APK SHA-256 `781db0db1a635461b7d7d9aeb0245b6ab34d6d4641411f04de6b13d8cb4e2b95`。
+- App 1.8.1（本地提交 `68ef84e` / 远端 `c08d471`，2026-12-29）：修复长名称截断后 `flutter analyze` 无问题、21 个 Flutter 测试通过；Android run [52497375873](https://github.com/thedongcc/ha-relay/actions/runs/52497375873) 成功并发布 [app-v1.8.1](https://github.com/thedongcc/ha-relay/releases/tag/app-v1.8.1)。本机复验 APK 大小 144,856,296 字节、SHA-256 `b166b99bd18fcb48aebbf7a4e0c6c9536c0e1700d0056b3c7da770f2c8b8f629`、`versionName=1.8.1`/`versionCode=11`，固定更新证书 SHA-256 不变。
 
 ### 6.2 尚未验证（需要现场环境）
 
